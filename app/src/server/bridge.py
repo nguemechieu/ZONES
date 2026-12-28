@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from src.db.repository.learning_repository import LearningRepository
+from src.execution.backtesting import validate_candle_series
 from src.execution.kill_switch import GlobalKillSwitch
 from src.execution.system_state import SignalModelService
 from src.server.engine_config import EngineConfig
@@ -592,13 +593,34 @@ class LiveFeedService:
             or raw.get("rates")
             or []
         )
+        raw_series = raw_chart_data if isinstance(raw_chart_data, dict) else {timeframe: raw_chart_data}
+        observed_timeframes = []
+        normalized_keys = [_normalize_timeframe(str(key)) for key in raw_series]
+        for key, series in raw_series.items():
+            norm_key = _normalize_timeframe(str(key))
+            _, invalid_reason = validate_candle_series(series)
+            if not invalid_reason and normalized_keys.count(norm_key) == 1:
+                observed_timeframes.append(norm_key)
+        # Only mark zones observed if the actual payload provides usable ranges.
+        raw_zones = raw.get("zones") or raw.get("supply_demand_zones") or []
+        observed_zones = bool(raw_zones) and isinstance(raw_zones, list) and all(
+            isinstance(zone, dict)
+            and str(zone.get("kind") or zone.get("type") or "").lower()
+            in {"demand", "supply", "support", "resistance"}
+            and math.isfinite(_number(zone.get("lower") or zone.get("low")))
+            and math.isfinite(_number(zone.get("upper") or zone.get("high")))
+            and _number(zone.get("lower") or zone.get("low")) > 0
+            and _number(zone.get("upper") or zone.get("high")) > 0
+            and _number(zone.get("upper") or zone.get("high")) != _number(zone.get("lower") or zone.get("low"))
+            for zone in raw_zones
+        )
         candles = self._normalize_candles(raw_chart_data)
         if not candles:
             candles = self._demo_candles(1.085)
 
         chart_data = self._chart_data(raw_chart_data, candles, timeframe)
         zones = self._normalize_zones(
-            raw.get("zones") or raw.get("supply_demand_zones") or [],
+            raw_zones,
             timeframe,
             candles,
         )
@@ -620,6 +642,11 @@ class LiveFeedService:
                 "ingest": {
                     "source": str(raw.get("source") or "live"),
                     "message": "Live payload accepted.",
+                },
+                "backtest": {
+                    "observed_timeframes": sorted(set(observed_timeframes)),
+                    "observed_zones": observed_zones,
+                    "exclude_last_candle": True,
                 },
                 "custom_inputs": dict(
                     raw.get("custom_inputs")
@@ -743,10 +770,10 @@ class LiveFeedService:
                 return normalized
 
         return {
-            timeframe: candles,
             "5M": candles,
             "1M": candles[-45:],
             "1H": candles[::5] or candles,
+            timeframe: candles,
         }
 
     def _normalize_zones(
