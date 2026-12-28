@@ -6,7 +6,7 @@ The browser backtester is available at:
 http://127.0.0.1:8787/backtest
 ```
 
-It runs against the same latest symbol payload used by the chart page. The selected timeframe reads candles from `chart_data[TF]` and filters zones from the engine's `zones` list.
+It runs against the latest observed MT4 symbol snapshot used by the chart page. Waiting/demo candles, inferred timeframes and generated zone placeholders are excluded. Older snapshots lacking provenance must be refreshed. The final bar is excluded conservatively because MT4 may still be forming it. The selected timeframe reads candles from `chart_data[TF]` and filters zones from the engine's `zones` list.
 
 ## Strategy
 
@@ -34,6 +34,9 @@ If stop-loss and take-profit are both touched in the same candle, the backtester
 - `zone_family`: `all`, `main`, or `temp`.
 - `zone_kind`: `all`, `demand`, `supply`, `support`, or `resistance`.
 - `stop_buffer`: extra price buffer beyond the zone edge.
+- `spread`: full bid/ask spread in price units (e.g. 0.0001 for EURUSD).
+- `slippage`: fixed adverse fill adjustment per side in price units.
+- `commission_bps`: commission per side in basis points of normalized quote notional. Cost defaults are zero; use measured broker estimates.
 
 ## Metrics
 
@@ -41,7 +44,8 @@ The backtest page reports:
 
 - return percentage and net PnL
 - trade count, wins, losses, and win rate
-- profit factor
+- profit factor (null when no loss exists)
+- gross PnL before costs, execution costs, and gap-stop exits
 - max drawdown percentage
 - net R and expectancy R
 - per-trade entry, stop, target, exit, reason, R multiple, PnL, and equity
@@ -54,4 +58,4 @@ http://127.0.0.1:8787/api/backtest?symbol=EURUSD&timeframe=5M&format=json
 
 ## Limitations
 
-This first pass does not include spread, slippage, swaps, commissions, broker pip value, or partial fills. It normalizes position size so every stop-loss equals the configured account risk percentage.
+This is **snapshot research**, not a verified historical replay. Zone origin time is used instead of the MT4 reverse bar shift; however current zone strength/status can contain information unavailable at the historical signal. A timestamped zone revision history is needed for point-in-time validation. The model uses bid OHLC, ask for buys, adverse slippage, per-side commissions, and opening gap stops. Ordinary stops are sized to estimated risk inclusive of costs; price gaps can exceed it. Drawdown is realized trade equity only. Actual contract size, broker pip value, currency conversion, margin, swaps, variable spreads, partial fills and intrabar price paths are not modeled. No orders are sent.
