@@ -79,3 +79,17 @@ http://127.0.0.1:8787/api/backtest/zone-history?account_id=123456&symbol=EURUSD&
 Each record contains its local `observed_at`, feed `reported_at`, report ID, observed candle timeframes, and observed zone set. Status is `observed` (actual supplied zones), `empty` (explicit empty array), or `unavailable` (missing, invalid, or demo input). Empty and unavailable records return no generated display zones, and an as-of query never skips them to substitute an older observed set. A cutoff before the first recorded observation returns `no_observations`. Unzoned cutoffs are rejected.
 
 This endpoint returns the last recorded observation, not proof that it stayed valid between observations. The broker's timezone, report delivery latency, bar-close alignment, and uninterrupted feed coverage still need verification before historical replay can make point-in-time claims. The existing backtest remains snapshot research; no live order behavior changes.
+
+## Receipt-ordered multi-timeframe replay
+
+The separate research endpoint uses the current provenance-checked, closed candle series for entries and the zone observation journal for historical signals. For example, evaluate observed H1 zones on M5 candles:
+
+```text
+http://127.0.0.1:8787/api/backtest/replay?account_id=123456&symbol=EURUSD&timeframe=5M&zone_timeframe=1H&broker_utc_offset_minutes=120&max_zone_age_seconds=600
+```
+
+Use the offset only when independently known for the **entire requested window**. Express it as broker local time minus UTC, in minutes; +120 means broker time is UTC+02:00. Explicitly zoned timestamps are converted using their own offset. Replay does not guess an offset, infer daylight-saving transitions, or silently fill missing bars.
+
+Supported entry and zone timeframes: 1M, 5M, 15M, 30M, 1H, 4H; zone timeframe must be equal to or higher than entry timeframe. The series must be contiguous, at most 1001 closed candles, and the final forming candle is excluded. Freshness defaults to 600 seconds and can be set between 1 and 86400. Each signal candle uses the most recent account/symbol observation strictly **before its opening**, requiring observed input for the selected zone timeframe; missing, stale, unavailable and empty sets never fall back to current zones. The zone is fixed at signal-open for that candle; intra-candle zone changes are not modeled. Entries still occur at the next open and use the existing cost-aware fill engine. Each simulated trade identifies the historical observation used.
+
+The response reports coverage across candidate signal bars, counts missing/stale/unavailable observations and marks the mode as `receipt_ordered_replay`. A `partial_coverage` result reports the covered percentage and is not a full-window performance estimate. No trades are sent. The engine does not establish clock accuracy, broker historical bar integrity, or uninterrupted feed delivery; it explicitly leaves point-in-time verification false. The original snapshot backtest and live execution are unchanged.
