@@ -327,6 +327,7 @@ class LiveFeedService:
         symbol: str,
         command_type: str,
         params: dict[str, Any],
+        request_key: str | None = None,
     ) -> dict[str, Any]:
         command_type = str(command_type or "").strip()
         order_types = {"market_buy", "market_sell", "buy_limit", "sell_limit", "buy_stop", "sell_stop"}
@@ -350,6 +351,18 @@ class LiveFeedService:
         ):
             raise ValueError("Invalid command parameter.")
 
+        if request_key is not None and (not isinstance(request_key, str) or
+                                       not 1 <= len(request_key) <= 128 or
+                                       not all(c.isascii() and (c.isalnum() or c in "-_.:") for c in request_key)):
+            raise ValueError("Invalid idempotency key.")
+        if command_type == "close_all":
+            supplied = str(params.get("filter_symbol") or target_symbol).upper()
+            if supplied != target_symbol:
+                raise ValueError("Close-all filter must match the selected symbol.")
+            params["filter_symbol"] = target_symbol
+        if command_type == "modify_ticket" and not all(key in params for key in ("sl", "tp")):
+            raise ValueError("Modify requires explicit SL and TP; zero intentionally clears a level.")
+
         def positive(name: str) -> None:
             value = _number(params.get(name))
             if not math.isfinite(value) or value <= 0:
@@ -368,8 +381,10 @@ class LiveFeedService:
         for key in ("lot", "price", "sl", "tp"):
             if key in params and not math.isfinite(_number(params[key], float("nan"))):
                 raise ValueError(f"{key} must be finite.")
-        with self._command_lock:
-            self.kill_switch.assert_allows(command_type)
+        for key in ("sl", "tp"):
+            if key in params and _number(params[key], float("nan")) < 0:
+                raise ValueError(f"{key} must be nonnegative.")
+        with self.kill_switch.command_guard(), self._command_lock:
             command = {
                 "id": f"cmd-{uuid4().hex}",
                 "created_at": _utc_now(),
@@ -381,8 +396,10 @@ class LiveFeedService:
                 "message": "",
                 "recorded_at": "",
             }
-            self.repository.store_queued_command(command, self._command_session)
-            return {**command, "params": dict(params)}
+            return self.repository.store_queued_command(
+                command, self._command_session, request_key=request_key,
+                authorize=lambda: self.kill_switch.assert_allows(command_type),
+            )
 
     def fetch_next_command(self, account_id: str, symbol: str) -> str:
         """Claim a command durably; earlier sessions and uncertain deliveries never replay."""
@@ -396,7 +413,7 @@ class LiveFeedService:
             except PermissionError:
                 return False
 
-        with self._command_lock:
+        with self.kill_switch.command_guard(), self._command_lock:
             command = self.repository.claim_queued_command(
                 session_id=self._command_session,
                 account_id=target_account,
@@ -448,13 +465,7 @@ class LiveFeedService:
         target_account = account_id or ""
         target_symbol = (symbol or "").upper()
 
-        pending = self.repository.outstanding_commands(
-            account_id=target_account,
-            symbol=target_symbol,
-            limit=50,
-        )
-
-        history_rows = self.repository.recent_command_results(limit=200)
+        pending, history_rows = self.repository.command_queue_snapshot(target_account, target_symbol)
         history: list[dict[str, Any]] = []
 
         for row in history_rows:
