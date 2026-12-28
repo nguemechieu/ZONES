@@ -2122,9 +2122,32 @@ class DashboardServer:
             account_id: str | None,
             symbol: str | None,
             query: dict[str, list[str]],
+        *,
+        replay: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         timeframe = str(query.get("timeframe", ["5M"])[0]).upper()
         payload = self._build_payload(account_id, symbol)
+        replay_options: dict[str, Any] = {}
+        if replay:
+            scope_account = str(payload.get("account", {}).get("account_id", ""))
+            scope_symbol = str(payload.get("symbol", ""))
+            if not scope_account or not scope_symbol:
+                raise ValueError("Replay requires an account and symbol scope.")
+            offset = query.get("broker_utc_offset_minutes", [None])[0]
+            age = query.get("max_zone_age_seconds", ["600"])[0]
+            try:
+                offset_minutes = int(offset) if offset is not None else None
+                max_age = int(age)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Broker offset and zone age must be integers.") from exc
+            replay_options = {
+                "replay_lookup": lambda cutoffs: self.repository.zone_observations_before(
+                    scope_account, scope_symbol, cutoffs,
+                ),
+                "zone_timeframe": query.get("zone_timeframe", [timeframe])[0],
+                "broker_utc_offset_minutes": offset_minutes,
+                "max_zone_age_seconds": max_age,
+            }
         result = build_backtest_analysis(
             payload,
             timeframe=timeframe,
@@ -2140,6 +2163,7 @@ class DashboardServer:
             spread=coerce_float(query.get("spread", ["0.0"])[0], 0.0),
             slippage=coerce_float(query.get("slippage", ["0.0"])[0], 0.0),
             commission_bps=coerce_float(query.get("commission_bps", ["0.0"])[0], 0.0),
+            **replay_options,
         )
         return payload, result
 
@@ -2282,6 +2306,16 @@ class DashboardServer:
                     )
                     return
 
+                if parsed.path == "/api/backtest/replay":
+                    try:
+                        payload, result = server._build_backtest_result(account_id, symbol, query, replay=True)
+                    except ValueError as exc:
+                        self._send_json({"status": "invalid_request", "message": str(exc)}, status=400)
+                        return
+                    result["account_id"] = payload.get("account", {}).get("account_id")
+                    self._send_json(result)
+                    return
+
                 if parsed.path == "/api/backtest/zone-history":
                     try:
                         history = server.repository.zone_observation_history(
@@ -2358,6 +2392,7 @@ class DashboardServer:
                                 "/api/symbols": "Tracked symbols",
                                 "/api/commands": "Command queue snapshot",
                                 "/api/backtest": "Backtest metrics and trade list",
+                                "/api/backtest/replay": "Receipt-ordered multi-timeframe research replay",
                                 "/api/backtest/zone-history": "Account-scoped observed zone history and UTC as-of lookup",
                                 "/api/portfolio": "Portfolio risk and exposure metrics",
                                 "/api/health": "Diagnostics health payload",
