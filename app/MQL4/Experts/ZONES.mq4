@@ -71,6 +71,7 @@ string g_lastCommandIds[128];
 int g_lastCommandIndex = 0;
 datetime g_lastBridgeSuccess = 0;
 string g_lastBridgeError = "";
+string g_commandAckSymbol = "";
 int g_bridgeFailureCount = 0;
 
 struct ZoneRecord
@@ -350,6 +351,7 @@ bool SendCommandAck(string commandId, string status, string message)
       "{"
       "\"action\":\"command_ack\","
       "\"account_id\":\"" + EscapeJson(TerminalAccountId()) + "\","
+      "\"symbol\":\"" + EscapeJson(g_commandAckSymbol) + "\","
       "\"id\":\"" + EscapeJson(commandId) + "\","
       "\"status\":\"" + EscapeJson(status) + "\","
       "\"message\":\"" + EscapeJson(message) + "\""
@@ -901,6 +903,7 @@ bool ExecuteCommand(string commandText)
 
    if(symbolName == "")
       symbolName = Symbol();
+   g_commandAckSymbol = symbolName;
 
    RefreshRates();
 

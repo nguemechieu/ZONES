@@ -3,7 +3,12 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from unittest.mock import patch
+from unittest.mock import patch, Mock
+import io
+import json
+from urllib.parse import parse_qs, urlsplit
+from src.server.dashboard_server import DashboardServer
+from src.server.server import Server
 
 from src.execution.security import local_command_http_request
 from pathlib import Path
@@ -244,10 +249,85 @@ class RuntimeReliabilityTests(unittest.TestCase):
         first, second = self.enqueue(), self.enqueue()
         self.assertEqual([row["id"] for row in self.feed.command_snapshot("123", "EURUSD")["pending"]],
                          [first["id"], second["id"]])
-        self.assertTrue(local_command_http_request({"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787"}))
-        self.assertFalse(local_command_http_request({"Host": "127.0.0.1:8787", "Origin": "https://evil.test"}))
-        self.assertFalse(local_command_http_request({"Host": "evil.test"}))
-        self.assertFalse(local_command_http_request({"Host": "localhost:8787", "Sec-Fetch-Site": "cross-site"}))
+        self.assertTrue(local_command_http_request({"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787"}, ("127.0.0.1", 40000)))
+        self.assertFalse(local_command_http_request({"Host": "127.0.0.1:8787", "Origin": "https://evil.test"}, ("127.0.0.1", 40000)))
+        self.assertFalse(local_command_http_request({"Host": "evil.test"}, ("127.0.0.1", 40000)))
+        self.assertFalse(local_command_http_request({"Host": "localhost:8787", "Sec-Fetch-Site": "cross-site"}, ("127.0.0.1", 40000)))
+
+    def test_remote_peer_cannot_forge_local_host_header(self):
+        self.assertFalse(local_command_http_request({"Host": "localhost:8787"}, ("192.0.2.12", 42000)))
+        self.assertTrue(local_command_http_request({"Host": "[::1]:8787"}, ("::1", 42000, 0, 0)))
+        self.assertFalse(local_command_http_request({"Host": "localhost:8787"}, None))
+
+    def test_signed_receipt_is_single_use_across_repository_restart(self):
+        self.assertTrue(self.repository.claim_signed_bridge_receipt("signature", 100, 90))
+        restarted = LearningRepository(str(self.repository.db_path))
+        self.assertFalse(restarted.claim_signed_bridge_receipt("signature", 100, 95))
+        self.assertFalse(restarted.claim_signed_bridge_receipt("signature", 100, 101))
+        self.assertTrue(restarted.claim_signed_bridge_receipt("fresh", 120, 101))
+
+    def test_native_mixed_case_symbol_and_acknowledgement_scope(self):
+        command = self.enqueue("close_all", {}, symbol="EURUSDm")
+        wire = self.feed.fetch_next_command("123", "EURUSDm")
+        self.assertIn("symbol=EURUSDm", wire)
+        self.assertIn("filter_symbol=EURUSDm", wire)
+        with self.assertRaises(ValueError):
+            self.feed.record_command_result(command_id=command["id"], status="ok", message="closed=1",
+                                            extras={"account_id": "123", "symbol": "GBPUSDm"})
+        result = self.feed.record_command_result(command_id=command["id"], status="ok", message="closed=1",
+                                            extras={"account_id": "123", "symbol": "EURUSDm"})
+        self.assertEqual(result["extras"]["acknowledgement_scope"], "account_symbol")
+        legacy = self.enqueue()
+        self.feed.fetch_next_command("123", "EURUSD")
+        result = self.feed.record_command_result(command_id=legacy["id"], status="ok", message="done",
+                                                extras={"account_id": "123"})
+        self.assertEqual(result["extras"]["acknowledgement_scope"], "legacy_account_only")
+
+    def test_old_dispatches_do_not_hide_new_queued_work(self):
+        for _ in range(51):
+            self.enqueue()
+            self.feed.fetch_next_command("123", "EURUSD")
+        new = self.enqueue()
+        snapshot = self.feed.command_snapshot("123", "EURUSD")
+        self.assertIn(new["id"], [row["id"] for row in snapshot["pending"]])
+        self.assertEqual(len(snapshot["pending"]), 51)
+
+    def test_browser_cancelled_retry_reports_actual_state_and_remote_is_blocked(self):
+        cmd = self.enqueue(request_key="retry-form")
+        self.feed.cancel_unclaimed_command(cmd["id"], "123", "EURUSD")
+        server = object.__new__(DashboardServer)
+        server.feed_service = self.feed
+        handler = object.__new__(server.create_handler())
+        handler.path = "/api/commands"
+        handler.headers = {"Host": "localhost:8787"}
+        handler.client_address = ("127.0.0.1", 42000)
+        handler._send_json = Mock()
+        handler._redirect = Mock()
+        handler._read_form = Mock(return_value={"account_id": ["123"], "symbol": ["EURUSD"],
+                             "command_type": ["market_buy"], "lot": ["0.01"], "idempotency_key": ["retry-form"]})
+        handler.do_POST()
+        redirect = handler._redirect.call_args.args[0]
+        self.assertEqual(parse_qs(urlsplit(redirect).query)["message"], ["Command state: cancelled"])
+        handler.client_address = ("192.0.2.10", 42000)
+        handler.do_POST()
+        self.assertEqual(handler._send_json.call_args.kwargs["status"], 403)
+
+    def test_legacy_halted_modification_returns_structured_error(self):
+        self.feed.kill_switch.activate("halt")
+        server = object.__new__(Server)
+        server.feed_service = self.feed
+        handler = object.__new__(server.create_handler())
+        handler.path = "/api/commands"
+        body = json.dumps({"account_id": "123", "symbol": "EURUSD", "command_type": "modify_ticket",
+                           "params": {"ticket": "1", "sl": "0", "tp": "0"}}).encode()
+        handler.headers = {"Host": "localhost:8787", "Content-Length": str(len(body))}
+        handler.client_address = ("127.0.0.1", 42000)
+        handler.rfile = io.BytesIO(body)
+        handler._send_json = Mock()
+        with patch.dict("os.environ", {"ZONES_API_KEY": ""}):
+            handler.do_POST()
+        self.assertEqual(handler._send_json.call_args.args[0]["status"], "blocked")
+        self.assertEqual(handler._send_json.call_args.kwargs["status"], 403)
 
 
 if __name__ == "__main__":

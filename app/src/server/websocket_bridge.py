@@ -11,7 +11,7 @@ from websockets.exceptions import ConnectionClosed, ConnectionClosedError, Conne
 from ..execution.audit import AuditLogger
 from ..execution.kill_switch import GlobalKillSwitch
 from ..execution.metrics import COMMANDS_TOTAL, REQUEST_LATENCY, WS_CLIENTS
-from ..execution.security import SignatureError, verify_envelope
+from ..execution.security import DEFAULT_TTL_SECONDS, SignatureError, verify_envelope
 
 
 class WebSocketBridgeServer:
@@ -107,6 +107,11 @@ class WebSocketBridgeServer:
         try:
             payload = verify_envelope(envelope)
             if isinstance(payload, dict):
+                if payload.get("action") in {"queue_command", "kill_switch_on", "kill_switch_off"}:
+                    if not self.feed_service.repository.claim_signed_bridge_receipt(
+                        envelope["signature"], envelope["timestamp"] + DEFAULT_TTL_SECONDS, int(time.time())
+                    ):
+                        raise SignatureError("Signed operator envelope already used or expired; sign a fresh request.")
                 return payload
             raise SignatureError("Verified envelope did not produce a JSON object payload")
         except SignatureError:

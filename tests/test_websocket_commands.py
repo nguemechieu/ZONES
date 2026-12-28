@@ -75,6 +75,16 @@ class WebSocketCommandTests(unittest.TestCase):
             asyncio.run(self.bridge.start())
             self.assertEqual(serve.call_args.kwargs["origins"], [None])
 
+    def test_signed_kill_switch_off_cannot_be_replayed(self):
+        local = SimpleNamespace(remote_address=("127.0.0.1", 10000))
+        with patch.dict(os.environ, {"ZONES_HMAC_SECRET": "test-only-secret"}):
+            envelope = sign_payload({"action": "kill_switch_off"})
+            self.bridge.process_payload(self.bridge._extract_payload(envelope, local))
+            self.feed.kill_switch.activate("operator")
+            with self.assertRaises(SignatureError):
+                self.bridge._extract_payload(envelope, local)
+            self.assertTrue(self.feed.kill_switch.is_active())
+
 
 if __name__ == "__main__":
     unittest.main()

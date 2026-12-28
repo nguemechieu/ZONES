@@ -216,6 +216,14 @@ class LearningRepository:
                         result_json TEXT NOT NULL DEFAULT '{}'
                     );
 
+                    CREATE TABLE IF NOT EXISTS signed_bridge_receipts (
+                        signature TEXT PRIMARY KEY,
+                        expires_at INTEGER NOT NULL
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_signed_bridge_expiry
+                        ON signed_bridge_receipts(expires_at);
+
                     CREATE TABLE IF NOT EXISTS mt4_command_requests (
                         account_id TEXT NOT NULL,
                         symbol TEXT NOT NULL,
@@ -727,6 +735,19 @@ class LearningRepository:
         row = conn.execute("SELECT session_id FROM mt4_runtime WHERE singleton = 1").fetchone()
         return row["session_id"] if row else ""
 
+    def claim_signed_bridge_receipt(self, signature: str, expires_at: int, now: int) -> bool:
+        """Consume a verified envelope once, durably across launcher restarts."""
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM signed_bridge_receipts WHERE expires_at < ?", (now,))
+            if expires_at < now:
+                return False
+            result = conn.execute(
+                "INSERT OR IGNORE INTO signed_bridge_receipts(signature, expires_at) VALUES (?, ?)",
+                (signature, expires_at),
+            )
+            return result.rowcount == 1
+
     def store_queued_command(
         self, command: dict[str, Any], session_id: str, *,
         request_key: str | None = None, authorize: Callable[[], None] | None = None,
@@ -816,14 +837,15 @@ class LearningRepository:
         return None
 
     @staticmethod
-    def _outstanding_rows(conn, account_id: str, symbol: str, limit: int):
+    def _outstanding_rows(conn, account_id: str, symbol: str, limit: int, status: str = ""):
         return conn.execute(
             """
             SELECT * FROM mt4_commands WHERE status IN ('pending', 'dispatched')
             AND (? = '' OR account_id = ?) AND (? = '' OR symbol = ?)
+            AND (? = '' OR status = ?)
             ORDER BY sequence ASC LIMIT ?
             """,
-            (account_id, account_id, symbol, symbol, max(1, int(limit))),
+            (account_id, account_id, symbol, symbol, status, status, max(1, int(limit))),
         ).fetchall()
 
     def outstanding_commands(
@@ -839,7 +861,10 @@ class LearningRepository:
         """Read active commands and results at a single database snapshot."""
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN")
-            pending = self._outstanding_rows(conn, account_id, symbol, 50)
+            # Give undispatched work and uncertain dispatches independent display budgets.
+            pending = self._outstanding_rows(conn, account_id, symbol, 50, "pending")
+            dispatched = self._outstanding_rows(conn, account_id, symbol, 50, "dispatched")
+            pending = sorted([*pending, *dispatched], key=lambda row: row["sequence"])
             session = self._active_session(conn)
             history = conn.execute(
                 """
@@ -941,6 +966,7 @@ class LearningRepository:
                 symbol=row["symbol"],
                 command_type=row["command_type"],
                 params=json.loads(row["params_json"]),
+                acknowledgement_scope="account_symbol" if symbol else "legacy_account_only",
             )
             recorded_at = _utc_now_iso()
             result = {
