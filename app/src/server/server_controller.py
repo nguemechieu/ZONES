@@ -13,7 +13,6 @@ from src.db.repository.learning_repository import LearningRepository
 from src.server.bridge import LiveFeedService
 from src.server.dashboard_server import DashboardServer
 from src.server.websocket_bridge import WebSocketBridgeServer
-from src.pipe_server.name_pipe_server import NamedPipeBridgeServer
 from src.execution.metrics import KILL_SWITCH, start_metrics_server
 from src.execution.kill_switch import GlobalKillSwitch
 from src.execution.audit import AuditLogger
@@ -22,6 +21,9 @@ from src.server.engine_config import EngineConfig
 import asyncio
 import logging
 import os
+
+if os.name == "nt":
+    from src.pipe_server.name_pipe_server import NamedPipeBridgeServer
 from pathlib import Path
 
 from src.app_paths import audit_log_path
@@ -91,7 +93,8 @@ class ServerController(QObject):
         ws_port = int(os.getenv("ZONES_WS_PORT", "8090"))
 
         repository = LearningRepository()
-        feed_service = LiveFeedService(config, repository)
+        kill_switch = GlobalKillSwitch()
+        feed_service = LiveFeedService(config, repository, kill_switch=kill_switch)
 
         diagnostics = {
             "health": "starting",
@@ -107,16 +110,20 @@ class ServerController(QObject):
             "websocket_url": f"ws://{ws_host}:{ws_port}",
         }
 
-        kill_switch = GlobalKillSwitch()
         audit_logger = AuditLogger(os.getenv("ZONES_AUDIT_LOG", str(audit_log_path())))
 
-        pipe_server = NamedPipeBridgeServer(
-            feed_service=feed_service,
-            diagnostics=diagnostics,
-            pipe_name=diagnostics["pipe_name"],
-            kill_switch=kill_switch,
-            audit_logger=audit_logger,
-        )
+        pipe_server = None
+        if os.name == "nt":
+            pipe_server = NamedPipeBridgeServer(
+                feed_service=feed_service,
+                diagnostics=diagnostics,
+                pipe_name=diagnostics["pipe_name"],
+                kill_switch=kill_switch,
+                audit_logger=audit_logger,
+            )
+        else:
+            diagnostics["transport"] = "http+websocket"
+            diagnostics["pipe_name"] = ""
 
         ws_server = WebSocketBridgeServer(
             feed_service=feed_service,
@@ -164,7 +171,8 @@ class ServerController(QObject):
             ws_thread.start()
             dashboard_thread.start()
 
-            pipe_server.start()
+            if pipe_server is not None:
+                pipe_server.start()
             diagnostics["health"] = "ok"
             logger.info("All services started")
 
@@ -181,7 +189,8 @@ class ServerController(QObject):
             KILL_SWITCH.set(1 if kill_switch.is_active() else 0)
 
             try:
-                pipe_server.stop()
+                if pipe_server is not None:
+                    pipe_server.stop()
             except Exception:
                 logger.exception("Failed stopping pipe server")
 
