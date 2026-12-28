@@ -329,6 +329,18 @@ class RuntimeReliabilityTests(unittest.TestCase):
         self.assertEqual(handler._send_json.call_args.args[0]["status"], "blocked")
         self.assertEqual(handler._send_json.call_args.kwargs["status"], 403)
 
+    def test_late_ack_after_process_restart_does_not_claim_new_trade(self):
+        command = self.enqueue("close_all", {})
+        self.assertIn(command["id"], self.feed.fetch_next_command("123", "EURUSD"))
+        new = self.restart_feed()
+        receipt = new.record_command_result(command_id=command["id"], status="ok", message="closed=1",
+                                            extras={"account_id": "123", "symbol": "EURUSD"})
+        again = self.restart_feed()
+        self.assertEqual(again.record_command_result(command_id=command["id"], status="ok", message="closed=1",
+                                                    extras={"account_id": "123", "symbol": "EURUSD"}), receipt)
+        self.assertEqual(again.fetch_next_command("123", "EURUSD"), "")
+        self.assertEqual(len(again.command_snapshot("123", "EURUSD")["history"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
