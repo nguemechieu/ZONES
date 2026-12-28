@@ -166,9 +166,10 @@ def _dict_table(data: dict[str, Any]) -> str:
         f"<tr><th>{escape(_labelize(str(key)))}</th><td>{_format_scalar(value)}</td></tr>"
         for key, value in data.items()
     )
+    rows = rows or '<tr><td colspan="2">No fields</td></tr>'
     return (
         "<table><thead><tr><th>Field</th><th>Value</th></tr></thead>"
-        f"<tbody>{rows or '<tr><td colspan=\"2\">No fields</td></tr>'}</tbody></table>"
+        f"<tbody>{rows}</tbody></table>"
     )
 
 
