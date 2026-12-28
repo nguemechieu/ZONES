@@ -216,6 +216,14 @@ class LearningRepository:
                         result_json TEXT NOT NULL DEFAULT '{}'
                     );
 
+                    CREATE TABLE IF NOT EXISTS mt4_command_requests (
+                        account_id TEXT NOT NULL,
+                        symbol TEXT NOT NULL,
+                        request_key TEXT NOT NULL,
+                        command_id TEXT NOT NULL REFERENCES mt4_commands(command_id),
+                        PRIMARY KEY (account_id, symbol, request_key)
+                    );
+
                     CREATE INDEX IF NOT EXISTS idx_mt4_commands_dispatch
                         ON mt4_commands(session_id, account_id, symbol, status, sequence);
                     """
@@ -719,12 +727,31 @@ class LearningRepository:
         row = conn.execute("SELECT session_id FROM mt4_runtime WHERE singleton = 1").fetchone()
         return row["session_id"] if row else ""
 
-    def store_queued_command(self, command: dict[str, Any], session_id: str) -> None:
-        """Commit the validated command before reporting it queued."""
+    def store_queued_command(
+        self, command: dict[str, Any], session_id: str, *,
+        request_key: str | None = None, authorize: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        """Persist a command and optional request identity in one transaction."""
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if self._active_session(conn) != session_id:
                 raise RuntimeError("This ZONES runtime has been superseded; restart the launcher.")
+            if request_key is not None:
+                existing = conn.execute(
+                    """
+                    SELECT c.* FROM mt4_command_requests AS r JOIN mt4_commands AS c
+                    ON c.command_id = r.command_id
+                    WHERE r.account_id = ? AND r.symbol = ? AND r.request_key = ?
+                    """,
+                    (command["account_id"], command["symbol"], request_key),
+                ).fetchone()
+                if existing is not None:
+                    if (existing["command_type"] != command["type"] or
+                        json.loads(existing["params_json"]) != command["params"]):
+                        raise ValueError("Idempotency key already used for different command parameters.")
+                    return self._command_payload(existing, session_id)
+            if authorize is not None:
+                authorize()
             conn.execute(
                 """
                 INSERT INTO mt4_commands (
@@ -738,6 +765,15 @@ class LearningRepository:
                     json.dumps(command["params"], ensure_ascii=False, allow_nan=False),
                 ),
             )
+            if request_key is not None:
+                conn.execute(
+                    """
+                    INSERT INTO mt4_command_requests (account_id, symbol, request_key, command_id)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (command["account_id"], command["symbol"], request_key, command["id"]),
+                )
+            return {**command, "params": dict(command["params"])}
 
     def claim_queued_command(
         self,
@@ -779,29 +815,45 @@ class LearningRepository:
                 return command
         return None
 
+    @staticmethod
+    def _outstanding_rows(conn, account_id: str, symbol: str, limit: int):
+        return conn.execute(
+            """
+            SELECT * FROM mt4_commands WHERE status IN ('pending', 'dispatched')
+            AND (? = '' OR account_id = ?) AND (? = '' OR symbol = ?)
+            ORDER BY sequence ASC LIMIT ?
+            """,
+            (account_id, account_id, symbol, symbol, max(1, int(limit))),
+        ).fetchall()
+
     def outstanding_commands(
-        self,
-        *,
-        account_id: str = "",
-        symbol: str = "",
-        limit: int = 50,
+        self, *, account_id: str = "", symbol: str = "", limit: int = 50,
     ) -> list[dict[str, Any]]:
-        clauses = ["status IN ('pending', 'dispatched')"]
-        params: list[Any] = []
-        if account_id:
-            clauses.append("account_id = ?")
-            params.append(account_id)
-        if symbol:
-            clauses.append("symbol = ?")
-            params.append(symbol)
         with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM mt4_commands WHERE " + " AND ".join(clauses)
-                + " ORDER BY sequence DESC LIMIT ?",
-                (*params, max(1, int(limit))),
+            conn.execute("BEGIN")
+            rows = self._outstanding_rows(conn, account_id, symbol, limit)
+            session = self._active_session(conn)
+            return [self._command_payload(row, session) for row in rows]
+
+    def command_queue_snapshot(self, account_id: str, symbol: str) -> tuple[list, list]:
+        """Read active commands and results at a single database snapshot."""
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN")
+            pending = self._outstanding_rows(conn, account_id, symbol, 50)
+            session = self._active_session(conn)
+            history = conn.execute(
+                """
+                SELECT command_id, recorded_at, status, message, extras_json
+                FROM command_results
+                ORDER BY id DESC LIMIT 200
+                """
             ).fetchall()
-            active_session = self._active_session(conn)
-            return [self._command_payload(row, active_session) for row in rows]
+            return ([self._command_payload(row, session) for row in pending], [
+                {"command_id": row["command_id"], "recorded_at": row["recorded_at"],
+                 "status": row["status"], "message": row["message"],
+                 "extras": _from_json(row["extras_json"], {})}
+                for row in history
+            ])
 
     def cancel_unclaimed_command(
         self, *, command_id: str, account_id: str, symbol: str
@@ -872,7 +924,7 @@ class LearningRepository:
                 raise ValueError("Unknown command ID; reconcile with the terminal.")
             account = str(extras.get("account_id", ""))
             symbol = str(extras.get("symbol", "")).upper()
-            if account and account != row["account_id"]:
+            if not account or account != row["account_id"]:
                 raise ValueError("Acknowledgement account does not match command.")
             if symbol and symbol != row["symbol"]:
                 raise ValueError("Acknowledgement symbol does not match command.")
