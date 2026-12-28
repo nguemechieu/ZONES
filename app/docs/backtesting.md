@@ -59,3 +59,23 @@ http://127.0.0.1:8787/api/backtest?symbol=EURUSD&timeframe=5M&format=json
 ## Limitations
 
 This is **snapshot research**, not a verified historical replay. Zone origin time is used instead of the MT4 reverse bar shift; however current zone strength/status can contain information unavailable at the historical signal. A timestamped zone revision history is needed for point-in-time validation. The model uses bid OHLC, ask for buys, adverse slippage, per-side commissions, and opening gap stops. Ordinary stops are sized to estimated risk inclusive of costs; price gaps can exceed it. Drawdown is realized trade equity only. Actual contract size, broker pip value, currency conversion, margin, swaps, variable spreads, partial fills and intrabar price paths are not modeled. No orders are sent.
+
+## Historical zone evidence (receipt-time journal)
+
+New ingested reports now have a durable zone observation index in the existing SQLite database. It references the original persisted report without duplicating the candle history. The index uses **local UTC persistence/receipt time**, not a broker-provided or backdated timestamp. No prior reports are backfilled.
+
+Fetch recent observations for one account and symbol (latest first, maximum 500):
+
+```text
+http://127.0.0.1:8787/api/backtest/zone-history?account_id=123456&symbol=EURUSD&limit=100
+```
+
+Fetch the last observed record at or before a timezone-aware instant:
+
+```text
+http://127.0.0.1:8787/api/backtest/zone-history?account_id=123456&symbol=EURUSD&as_of=2026-12-27T12%3A00%3A00Z
+```
+
+Each record contains its local `observed_at`, feed `reported_at`, report ID, observed candle timeframes, and observed zone set. Status is `observed` (actual supplied zones), `empty` (explicit empty array), or `unavailable` (missing, invalid, or demo input). Empty and unavailable records return no generated display zones, and an as-of query never skips them to substitute an older observed set. A cutoff before the first recorded observation returns `no_observations`. Unzoned cutoffs are rejected.
+
+This endpoint returns the last recorded observation, not proof that it stayed valid between observations. The broker's timezone, report delivery latency, bar-close alignment, and uninterrupted feed coverage still need verification before historical replay can make point-in-time claims. The existing backtest remains snapshot research; no live order behavior changes.
