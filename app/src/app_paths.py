@@ -53,4 +53,4 @@ def sqlite_database_path() -> Path:
 def default_database_url() -> str:
     if os.getenv("ZONES_DATABASE_URL", "").strip():
         return str(os.getenv("ZONES_DATABASE_URL"))
-    return sqlite_database_path().resolve().as_uri().replace("file:///", "sqlite:///")
+    return "sqlite:///" + sqlite_database_path().resolve().as_posix()
