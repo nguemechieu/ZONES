@@ -16,6 +16,21 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _observation_clock() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _as_of_utc(value: str) -> str:
+    """Only compare explicitly zoned instants against the UTC receipt clock."""
+    try:
+        instant = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if instant.tzinfo is None or instant.utcoffset() is None:
+            raise ValueError("Timezone required")
+        return instant.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    except (ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise ValueError("as_of must be an ISO-8601 timestamp with an explicit timezone.") from exc
+
+
 def _coerce_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
@@ -125,6 +140,20 @@ class LearningRepository:
                     CREATE INDEX IF NOT EXISTS idx_reports_account_symbol
                         ON reports(account_id, symbol, created_at DESC);
 
+                    -- Reference the already durable report instead of duplicating its candles or zones.
+                    CREATE TABLE IF NOT EXISTS zone_observations (
+                        report_id INTEGER PRIMARY KEY REFERENCES reports(id) ON DELETE CASCADE,
+                        observed_at TEXT NOT NULL,
+                        account_id TEXT NOT NULL,
+                        symbol TEXT NOT NULL,
+                        observation_status TEXT NOT NULL CHECK (
+                            observation_status IN ('observed', 'empty', 'unavailable')
+                        )
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_zone_observations_scope_time
+                        ON zone_observations(account_id, symbol, observed_at DESC, report_id DESC);
+
                     CREATE TABLE IF NOT EXISTS feedback (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         created_at TEXT NOT NULL,
@@ -219,7 +248,7 @@ class LearningRepository:
 
         with self._lock:
             with self._connect() as conn:
-                conn.execute(
+                cursor = conn.execute(
                     """
                     INSERT INTO reports (
                         created_at,
@@ -243,7 +272,72 @@ class LearningRepository:
                     ),
                 )
 
+                provenance = (payload.get("metadata") or {}).get("backtest") or {}
+                status = provenance.get("zone_snapshot_status")
+                # Never backfill old reports: the actual local receipt instant is unknowable.
+                if status in {"observed", "empty", "unavailable"} and account_id and symbol:
+                    conn.execute(
+                        """
+                        INSERT INTO zone_observations (
+                            report_id, observed_at, account_id, symbol, observation_status
+                        ) VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (cursor.lastrowid, _observation_clock(), account_id, symbol.upper(), status),
+                    )
+
         return row
+
+    def zone_observation_history(
+        self, account_id: str, symbol: str, *, as_of: str | None = None, limit: int = 100,
+    ) -> dict[str, Any]:
+        """Return receipt-ordered observations; never infer a missing or stale zone state."""
+        account_id, symbol = str(account_id).strip(), str(symbol).strip().upper()
+        if not account_id or not symbol:
+            raise ValueError("An explicit account_id and symbol scope is required.")
+        cutoff = _as_of_utc(as_of) if as_of is not None else None
+        limit = 1 if cutoff is not None else min(max(int(limit), 1), 500)
+        cutoff_sql = "AND o.observed_at <= ?" if cutoff is not None else ""
+        params: list[Any] = [account_id, symbol]
+        if cutoff is not None:
+            params.append(cutoff)
+        params.append(limit)
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    f"""
+                    SELECT o.report_id, o.observed_at, o.observation_status,
+                           r.created_at, r.payload_json
+                    FROM zone_observations AS o
+                    JOIN reports AS r ON r.id = o.report_id
+                    WHERE o.account_id = ? AND o.symbol = ? {cutoff_sql}
+                    ORDER BY o.observed_at DESC, o.report_id DESC
+                    LIMIT ?
+                    """,
+                    params,
+                ).fetchall()
+        observations = []
+        for row in rows:
+            payload = _from_json(row["payload_json"], {})
+            provenance = (payload.get("metadata") or {}).get("backtest") or {}
+            status = row["observation_status"]
+            zones = payload.get("zones", []) if status == "observed" else []
+            observations.append({
+                "report_id": row["report_id"],
+                "observed_at": row["observed_at"],
+                "reported_at": row["created_at"],
+                "status": status,
+                "observed_timeframes": provenance.get("observed_timeframes", []),
+                "zones": zones,
+            })
+        return {
+            "account_id": account_id,
+            "symbol": symbol,
+            "as_of": cutoff,
+            "clock": "local_utc_receipt",
+            "status": "ok" if observations else "no_observations",
+            "point_in_time_verified": False,
+            "observations": observations,
+        }
 
     def recent_reports(self, limit: int = 5) -> list[dict[str, Any]]:
         limit = max(1, int(limit))
