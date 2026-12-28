@@ -1567,6 +1567,9 @@ def _backtest_page_html(payload: dict[str, Any], result: dict[str, Any]) -> str:
     data = result.get("data", {}) if isinstance(result, dict) else {}
     trades = result.get("trades", []) if isinstance(result, dict) else []
     assumptions = result.get("assumptions", []) if isinstance(result, dict) else []
+    quality = result.get("data_quality", {}) if isinstance(result, dict) else {}
+    quality_message = str(quality.get("reason") or "Snapshot research only: point-in-time zone history is not verified.")
+    quality_html = f"<div class='notice'>{escape(quality_message)}</div>"
     account_id = str(payload.get("account", {}).get("account_id", ""))
     current_symbol = str(payload.get("symbol", "")).upper()
     chart_data = payload.get("chart_data", {})
@@ -1614,7 +1617,8 @@ def _backtest_page_html(payload: dict[str, Any], result: dict[str, Any]) -> str:
             ("Net PnL", summary.get("net_pnl", 0.0)),
             ("Trades", summary.get("trades", 0)),
             ("Win Rate %", summary.get("win_rate_pct", 0.0)),
-            ("Profit Factor", summary.get("profit_factor", 0.0)),
+            ("Profit Factor", summary.get("profit_factor")),
+            ("Execution Costs", summary.get("execution_costs", 0.0)),
             ("Max DD %", summary.get("max_drawdown_pct", 0.0)),
             ("Net R", summary.get("net_r", 0.0)),
             ("Expectancy R", summary.get("expectancy_r", 0.0)),
@@ -1652,6 +1656,9 @@ def _backtest_page_html(payload: dict[str, Any], result: dict[str, Any]) -> str:
             "zone_family": str(parameters.get("zone_family", "all")),
             "zone_kind": str(parameters.get("zone_kind", "all")),
             "stop_buffer": str(parameters.get("stop_buffer", 0.0)),
+            "spread": str(parameters.get("spread", 0.0)),
+            "slippage": str(parameters.get("slippage", 0.0)),
+            "commission_bps": str(parameters.get("commission_bps", 0.0)),
             "format": "json",
         }
     )
@@ -1736,7 +1743,16 @@ def _backtest_page_html(payload: dict[str, Any], result: dict[str, Any]) -> str:
             </select>
           </label>
           <label>Stop Buffer
-            <input type="number" step="0.00001" min="0" name="stop_buffer" value="{escape(str(parameters.get('stop_buffer', 0.0)), quote=True)}">
+            <input type="number" step="any" min="0" name="stop_buffer" value="{escape(str(parameters.get('stop_buffer', 0.0)), quote=True)}">
+          </label>
+          <label>Spread (price units)
+            <input type="number" step="any" min="0" name="spread" value="{escape(str(parameters.get('spread', 0.0)), quote=True)}">
+          </label>
+          <label>Slippage (price units)
+            <input type="number" step="any" min="0" name="slippage" value="{escape(str(parameters.get('slippage', 0.0)), quote=True)}">
+          </label>
+          <label>Commission (bps per side)
+            <input type="number" step="any" min="0" name="commission_bps" value="{escape(str(parameters.get('commission_bps', 0.0)), quote=True)}">
           </label>
         </div>
         <button type="submit">Run Backtest</button>
@@ -1744,6 +1760,7 @@ def _backtest_page_html(payload: dict[str, Any], result: dict[str, Any]) -> str:
     </section>
 
     <section class="card" style="margin-bottom:18px;">
+      {quality_html}
       <div class="metrics-grid">{metric_cards}</div>
     </section>
 
@@ -2120,6 +2137,9 @@ class DashboardServer:
             zone_family=str(query.get("zone_family", ["all"])[0]),
             zone_kind=str(query.get("zone_kind", ["all"])[0]),
             stop_buffer=coerce_float(query.get("stop_buffer", ["0.0"])[0], 0.0),
+            spread=coerce_float(query.get("spread", ["0.0"])[0], 0.0),
+            slippage=coerce_float(query.get("slippage", ["0.0"])[0], 0.0),
+            commission_bps=coerce_float(query.get("commission_bps", ["0.0"])[0], 0.0),
         )
         return payload, result
 
