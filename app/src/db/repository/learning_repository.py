@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from src.app_paths import default_database_url
 
@@ -165,6 +165,30 @@ class LearningRepository:
 
                     CREATE INDEX IF NOT EXISTS idx_command_results_command_id
                         ON command_results(command_id, recorded_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS mt4_runtime (
+                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                        session_id TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS mt4_commands (
+                        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                        command_id TEXT NOT NULL UNIQUE,
+                        session_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        account_id TEXT NOT NULL,
+                        symbol TEXT NOT NULL,
+                        command_type TEXT NOT NULL,
+                        params_json TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        dispatched_at TEXT NOT NULL DEFAULT '',
+                        recorded_at TEXT NOT NULL DEFAULT '',
+                        message TEXT NOT NULL DEFAULT '',
+                        result_json TEXT NOT NULL DEFAULT '{}'
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_mt4_commands_dispatch
+                        ON mt4_commands(session_id, account_id, symbol, status, sequence);
                     """
                 )
 
@@ -517,6 +541,242 @@ class LearningRepository:
         "message": row["message"],
         "extras": extras or {},
     }
+
+    # ============================================================
+    # DURABLE MT4 COMMAND JOURNAL
+    # ============================================================
+
+    @staticmethod
+    def _command_payload(row: sqlite3.Row, session_id: str | None = None) -> dict[str, Any]:
+        status = row["status"]
+        if status == "pending" and session_id is not None and row["session_id"] != session_id:
+            status = "review_required"
+        return {
+            "id": row["command_id"],
+            "created_at": row["created_at"],
+            "account_id": row["account_id"],
+            "symbol": row["symbol"],
+            "type": row["command_type"],
+            "status": status,
+            "params": json.loads(row["params_json"]),
+            "dispatched_at": row["dispatched_at"],
+            "recorded_at": row["recorded_at"],
+            "message": row["message"],
+        }
+
+    def start_command_session(self, session_id: str) -> None:
+        """Fence prior launchers sharing this database; no stale dispatcher may send."""
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO mt4_runtime (singleton, session_id) VALUES (1, ?)
+                ON CONFLICT(singleton) DO UPDATE SET session_id = excluded.session_id
+                """,
+                (session_id,),
+            )
+
+    @staticmethod
+    def _active_session(conn: sqlite3.Connection) -> str:
+        row = conn.execute("SELECT session_id FROM mt4_runtime WHERE singleton = 1").fetchone()
+        return row["session_id"] if row else ""
+
+    def store_queued_command(self, command: dict[str, Any], session_id: str) -> None:
+        """Commit the validated command before reporting it queued."""
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._active_session(conn) != session_id:
+                raise RuntimeError("This ZONES runtime has been superseded; restart the launcher.")
+            conn.execute(
+                """
+                INSERT INTO mt4_commands (
+                    command_id, session_id, created_at, account_id, symbol,
+                    command_type, params_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    command["id"], session_id, command["created_at"],
+                    command["account_id"], command["symbol"], command["type"],
+                    json.dumps(command["params"], ensure_ascii=False, allow_nan=False),
+                ),
+            )
+
+    def claim_queued_command(
+        self,
+        *,
+        session_id: str,
+        account_id: str,
+        symbol: str,
+        allows: Callable[[str], bool],
+    ) -> dict[str, Any] | None:
+        """Claim FIFO within this runtime; commit before returning the dispatch."""
+        with self._lock, self._connect() as conn:
+            # SQLite write lock also coordinates independent repository instances.
+            conn.execute("BEGIN IMMEDIATE")
+            if self._active_session(conn) != session_id:
+                return None
+            rows = conn.execute(
+                """
+                SELECT * FROM mt4_commands
+                WHERE session_id = ? AND account_id = ? AND symbol = ? AND status = 'pending'
+                ORDER BY sequence ASC
+                """,
+                (session_id, account_id, symbol),
+            ).fetchall()
+            for row in rows:
+                if not allows(row["command_type"]):
+                    continue
+                command = self._command_payload(row)
+                dispatched_at = _utc_now_iso()
+                changed = conn.execute(
+                    """
+                    UPDATE mt4_commands SET status = 'dispatched', dispatched_at = ?
+                    WHERE command_id = ? AND status = 'pending'
+                    """,
+                    (dispatched_at, row["command_id"]),
+                )
+                if changed.rowcount != 1:
+                    raise RuntimeError("Command claim changed unexpectedly.")
+                command.update(status="dispatched", dispatched_at=dispatched_at)
+                return command
+        return None
+
+    def outstanding_commands(
+        self,
+        *,
+        account_id: str = "",
+        symbol: str = "",
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        clauses = ["status IN ('pending', 'dispatched')"]
+        params: list[Any] = []
+        if account_id:
+            clauses.append("account_id = ?")
+            params.append(account_id)
+        if symbol:
+            clauses.append("symbol = ?")
+            params.append(symbol)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM mt4_commands WHERE " + " AND ".join(clauses)
+                + " ORDER BY sequence DESC LIMIT ?",
+                (*params, max(1, int(limit))),
+            ).fetchall()
+            active_session = self._active_session(conn)
+            return [self._command_payload(row, active_session) for row in rows]
+
+    def cancel_unclaimed_command(
+        self, *, command_id: str, account_id: str, symbol: str
+    ) -> dict[str, Any]:
+        """Discard a queued command locally; never cancel or alter a broker order."""
+        if not account_id or not symbol:
+            raise ValueError("Account and symbol are required.")
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT * FROM mt4_commands
+                WHERE command_id = ? AND account_id = ? AND symbol = ?
+                """,
+                (command_id, account_id, symbol),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Unknown command for this account and symbol.")
+            if row["status"] == "cancelled":
+                return json.loads(row["result_json"])
+            if row["status"] != "pending":
+                raise ValueError("Only unclaimed commands can be discarded; reconcile MT4 first.")
+            recorded_at = _utc_now_iso()
+            message = "Discarded locally before dispatch."
+            extras = {
+                "account_id": account_id,
+                "symbol": symbol,
+                "command_type": row["command_type"],
+                "params": json.loads(row["params_json"]),
+            }
+            result = {
+                "command_id": command_id, "recorded_at": recorded_at,
+                "status": "cancelled", "message": message, "extras": extras,
+            }
+            conn.execute(
+                """
+                INSERT INTO command_results (
+                    command_id, recorded_at, status, message, extras_json
+                ) VALUES (?, ?, 'cancelled', ?, ?)
+                """,
+                (command_id, recorded_at, message, _coerce_json(extras)),
+            )
+            conn.execute(
+                """
+                UPDATE mt4_commands SET status = 'cancelled', message = ?,
+                    recorded_at = ?, result_json = ?
+                WHERE command_id = ? AND status = 'pending'
+                """,
+                (message, recorded_at, _coerce_json(result), command_id),
+            )
+            return result
+
+    def complete_queued_command(
+        self,
+        *,
+        command_id: str,
+        status: str,
+        message: str,
+        extras: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Apply one terminal acknowledgement and history row atomically."""
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM mt4_commands WHERE command_id = ?", (command_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("Unknown command ID; reconcile with the terminal.")
+            account = str(extras.get("account_id", ""))
+            symbol = str(extras.get("symbol", "")).upper()
+            if account and account != row["account_id"]:
+                raise ValueError("Acknowledgement account does not match command.")
+            if symbol and symbol != row["symbol"]:
+                raise ValueError("Acknowledgement symbol does not match command.")
+            if row["status"] == "pending":
+                raise ValueError("Command was not dispatched.")
+            if row["status"] != "dispatched":
+                if row["status"] == status and row["message"] == message:
+                    return json.loads(row["result_json"])
+                raise ValueError("Conflicting acknowledgement for completed command.")
+
+            metadata = dict(extras)
+            metadata.update(
+                account_id=row["account_id"],
+                symbol=row["symbol"],
+                command_type=row["command_type"],
+                params=json.loads(row["params_json"]),
+            )
+            recorded_at = _utc_now_iso()
+            result = {
+                "command_id": command_id,
+                "recorded_at": recorded_at,
+                "status": status,
+                "message": message,
+                "extras": metadata,
+            }
+            conn.execute(
+                """
+                INSERT INTO command_results (
+                    command_id, recorded_at, status, message, extras_json
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (command_id, recorded_at, status, message, _coerce_json(metadata)),
+            )
+            conn.execute(
+                """
+                UPDATE mt4_commands
+                SET status = ?, message = ?, recorded_at = ?, result_json = ?
+                WHERE command_id = ? AND status = 'dispatched'
+                """,
+                (status, message, recorded_at, _coerce_json(result), command_id),
+            )
+            return result
 
     def command_rows(
         self,
