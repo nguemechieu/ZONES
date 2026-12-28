@@ -2222,7 +2222,7 @@ class Server:
                         return
                     self._send_json(result, status=HTTPStatus.CREATED)
                     return
-                if parsed.path in {"/api/commands", "/api/commands/browser"} and not local_command_http_request(self.headers):
+                if parsed.path in {"/api/commands", "/api/commands/browser"} and not local_command_http_request(self.headers, self.client_address):
                     self._send_json({"status": "blocked", "message": "Local same-origin command required."}, status=403)
                     return
                 if parsed.path == "/api/commands":
@@ -2237,6 +2237,9 @@ class Server:
                             params=dict(payload.get("params", {})),
                             request_key=payload.get("idempotency_key"),
                         )
+                    except PermissionError as exc:
+                        self._send_json({"status": "blocked", "message": str(exc)}, status=HTTPStatus.FORBIDDEN)
+                        return
                     except ValueError as exc:
                         self._send_json({"status": "error", "message": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                         return
@@ -2275,7 +2278,7 @@ class Server:
                         if command_type == "alert" and not params.get("message"):
                             raise ValueError("Message is required for alert commands.")
 
-                        server.feed_service.enqueue_command(
+                        command = server.feed_service.enqueue_command(
                             account_id=account_value,
                             symbol=symbol_name,
                             command_type=command_type,
@@ -2300,7 +2303,7 @@ class Server:
                             "symbol": symbol_name,
                             "timeframe": str(form.get("timeframe", "5M")),
                             "tv_symbol": str(form.get("tv_symbol", "")),
-                            "message": "MT4 command queued",
+                            "message": f"MT4 command state: {command.get('status', 'unknown')}",
                         }
                     )
                     self._redirect("/chart?" + redirect_query)
