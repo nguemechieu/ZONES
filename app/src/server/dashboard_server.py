@@ -2282,6 +2282,20 @@ class DashboardServer:
                     )
                     return
 
+                if parsed.path == "/api/backtest/zone-history":
+                    try:
+                        history = server.repository.zone_observation_history(
+                            account_id or server.config.account_id,
+                            symbol or server.config.symbol,
+                            as_of=query.get("as_of", [None])[0],
+                            limit=coerce_int(query.get("limit", ["100"])[0], 100),
+                        )
+                    except ValueError as exc:
+                        self._send_json({"status": "invalid_request", "message": str(exc)}, status=400)
+                        return
+                    self._send_json(history)
+                    return
+
                 if parsed.path == "/api/backtest":
                     payload, result = server._build_backtest_result(account_id, symbol, query)
                     result["symbol"] = payload.get("symbol")
@@ -2344,6 +2358,7 @@ class DashboardServer:
                                 "/api/symbols": "Tracked symbols",
                                 "/api/commands": "Command queue snapshot",
                                 "/api/backtest": "Backtest metrics and trade list",
+                                "/api/backtest/zone-history": "Account-scoped observed zone history and UTC as-of lookup",
                                 "/api/portfolio": "Portfolio risk and exposure metrics",
                                 "/api/health": "Diagnostics health payload",
                                 "/api/system/status": "System status payload",
