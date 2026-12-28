@@ -100,6 +100,69 @@ class RuntimeReliabilityTests(unittest.TestCase):
                 self.enqueue(kind, params)
         self.assertEqual(self.feed.fetch_next_command("123", "EURUSD"), "")
 
+    def restart_feed(self):
+        return LiveFeedService(
+            EngineConfig(account_id="123", symbol="EURUSD"),
+            LearningRepository(str(self.repository.db_path)),
+            signal_service=self.model,
+        )
+
+    def test_restart_fences_old_runtime_and_never_replays_outstanding_commands(self):
+        dispatched = self.enqueue()
+        self.assertIn(dispatched["id"], self.feed.fetch_next_command("123", "EURUSD"))
+        unclaimed = self.enqueue()
+        new_feed = self.restart_feed()
+        snapshot = new_feed.command_snapshot("123", "EURUSD")
+        states = {command["id"]: command["status"] for command in snapshot["pending"]}
+        self.assertEqual(states, {dispatched["id"]: "dispatched", unclaimed["id"]: "review_required"})
+        self.assertEqual(new_feed.fetch_next_command("123", "EURUSD"), "")
+        self.assertEqual(self.feed.fetch_next_command("123", "EURUSD"), "")
+        with self.assertRaises(RuntimeError):
+            self.enqueue()
+
+        result = new_feed.record_command_result(
+            command_id=dispatched["id"], status="ok", message="ticket=777",
+            extras={"account_id": "123", "symbol": "EURUSD"},
+        )
+        # A later process can reconcile a previously dispatched command without a repeat trade.
+        again = self.restart_feed()
+        self.assertEqual(again.record_command_result(
+            command_id=dispatched["id"], status="ok", message="ticket=777",
+            extras={"account_id": "123", "symbol": "EURUSD"},
+        ), result)
+        self.assertEqual(len(again.command_snapshot("123", "EURUSD")["history"]), 1)
+        self.assertEqual(again.fetch_next_command("123", "EURUSD"), "")
+
+    def test_discard_is_scoped_idempotent_and_never_touches_dispatched_orders(self):
+        dispatched = self.enqueue()
+        self.feed.fetch_next_command("123", "EURUSD")
+        pending = self.enqueue()
+        other = self.restart_feed()
+        with self.assertRaises(ValueError):
+            other.cancel_unclaimed_command(pending["id"], "other", "EURUSD")
+        with self.assertRaises(ValueError):
+            other.cancel_unclaimed_command(dispatched["id"], "123", "EURUSD")
+        result = other.cancel_unclaimed_command(pending["id"], "123", "EURUSD")
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(other.cancel_unclaimed_command(pending["id"], "123", "EURUSD"), result)
+        outstanding = other.command_snapshot("123", "EURUSD")
+        self.assertEqual([item["id"] for item in outstanding["pending"]], [dispatched["id"]])
+        self.assertEqual(len(outstanding["history"]), 1)
+        self.assertEqual(other.fetch_next_command("123", "EURUSD"), "")
+
+    def test_independent_repository_instances_claim_only_once(self):
+        command = self.enqueue()
+        other = LearningRepository(str(self.repository.db_path))
+        session = self.feed._command_session
+        def claim(repository):
+            return repository.claim_queued_command(
+                session_id=session, account_id="123", symbol="EURUSD", allows=lambda _: True
+            )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(claim, [self.repository, other]))
+        self.assertEqual(sum(result is not None for result in results), 1)
+        self.assertEqual(next(result for result in results if result)["id"], command["id"])
+
     def test_signal_model_training_uses_actual_repository(self):
         self.assertEqual(self.model.status()["status"], "warming_up")
         self.repository.record_feedback(
