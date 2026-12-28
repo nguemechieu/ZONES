@@ -2527,7 +2527,7 @@ class DashboardServer:
                     return
 
                 if parsed.path in {"/api/commands", "/api/commands/cancel"}:
-                    if not local_command_http_request(self.headers):
+                    if not local_command_http_request(self.headers, self.client_address):
                         self._send_json({"status": "blocked", "message": "Local same-origin command required."}, status=403)
                         return
                     account_id = str(form.get("account_id", [""])[0])
@@ -2581,14 +2581,15 @@ class DashboardServer:
                         if command_type == "alert" and not params.get("message"):
                             raise ValueError("Message is required for alert commands.")
 
-                        server.feed_service.enqueue_command(
+                        command = server.feed_service.enqueue_command(
                             account_id=account_id,
                             symbol=symbol,
                             command_type=command_type,
                             params=params,
                             request_key=str(form.get("idempotency_key", [""])[0]) or None,
                         )
-                        self._redirect(command_redirect("message", "Command queued"))
+                        state = str(command.get("status", "unknown"))
+                        self._redirect(command_redirect("message", f"Command state: {state}"))
                     except Exception as exc:
                         self._redirect(command_redirect("error", str(exc)))
                     return
