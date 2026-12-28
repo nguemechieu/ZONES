@@ -1,0 +1,140 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+
+# ============================================================
+# PROJECT METADATA
+# ============================================================
+
+[project]
+name = "zones"
+dynamic = ["version"]
+description = "ZONES - Market Structure, Supply & Demand, Execution Engine"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+
+authors = [
+    { name = "Sopotek Corporation", email = "contact@sopotek.com" }
+]
+
+keywords = [
+    "trading",
+    "quant",
+    "forex",
+    "execution-engine",
+    "market-structure",
+    "supply-demand",
+    "ai-trading"
+]
+
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Office/Business :: Financial :: Investment"
+]
+
+
+# ============================================================
+# CORE DEPENDENCIES
+# ============================================================
+
+dependencies = [
+    "pydantic>=2.0",
+    "python-dotenv>=1.0",
+    "aiohttp>=3.9",
+    "websockets>=12.0",
+    "prometheus-client>=0.20",
+    "PySide6>=6.7",
+    "pywin32>=306; platform_system == 'Windows'",
+]
+
+
+# ============================================================
+# OPTIONAL (ADVANCED / AI / ANALYTICS)
+# ============================================================
+
+[project.optional-dependencies]
+
+ml = [
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "scikit-learn>=1.3",
+    "xgboost>=2.0"
+]
+
+charts = [
+    "matplotlib>=3.8"
+]
+
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "black",
+    "ruff",
+    "mypy"
+]
+
+build = [
+    "pyinstaller>=6.10"
+]
+
+
+# ============================================================
+# ENTRY POINT (CLI)
+# ============================================================
+
+[project.scripts]
+ZONES = "ZONES:main"
+
+
+# ============================================================
+# TOOLING CONFIG
+# ============================================================
+
+[tool.black]
+line-length = 100
+target-version = ["py310"]
+
+
+[tool.ruff]
+line-length = 100
+select = ["E", "F", "I"]
+ignore = ["E501"]
+
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+ignore_missing_imports = true
+
+
+# ============================================================
+# PACKAGE DISCOVERY
+# ============================================================
+
+[tool.setuptools.packages.find]
+where = ["app"]
+include = ["src*"]
+
+[tool.setuptools]
+include-package-data = true
+package-dir = {"" = "app"}
+py-modules = ["ZONES"]
+
+[tool.setuptools.dynamic]
+version = { attr = "src.version.__version__" }
+
+[tool.setuptools.package-data]
+src = ["assets/*.png", "assets/*.ico"]
+
+
+# ============================================================
+# PROJECT URLS
+# ============================================================
+
+[project.urls]
+Homepage = "https://github.com/nguemechieu/ZONES"
+Repository = "https://github.com/nguemechieu/ZONES"
+Documentation = "https://github.com/nguemechieu/ZONES/tree/master/app/docs"

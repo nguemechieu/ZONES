@@ -1,4 +1,4 @@
-Zones_EA
+Zones
 
   Description : Trade and Investments management software
 

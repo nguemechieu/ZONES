@@ -1,39 +1,50 @@
-# This workflow will upload a Python Package using Twine when a release is created
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-python#publishing-to-package-registries
-
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
-
-name: Upload Python Package
+name: Verify Windows release candidate (no publish)
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      build_installer:
+        description: "Also compile installer if Inno Setup 6 is already installed"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  deploy:
-
-    runs-on: ubuntu-latest
-
+  candidate:
+    runs-on: windows-latest
+    timeout-minutes: 40
     steps:
-    - uses: actions/checkout@v3
-    - name: Set up Python
-      uses: actions/setup-python@v3
-      with:
-        python-version: '3.x'
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install build
-    - name: Build package
-      run: python -m build
-    - name: Publish package
-      uses: pypa/gh-action-pypi-publish@27b31702a0e7fc50959f5ad993c78deac1bdfc29
-      with:
-        user: __token__
-        password: ${{ secrets.PYPI_API_TOKEN }}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check source and build unpublished candidate
+        shell: pwsh
+        env:
+          BUILD_INSTALLER: ${{ inputs.build_installer }}
+        run: |
+          if ($env:BUILD_INSTALLER -eq "true") {
+            .\scripts\build_release.ps1
+          } else {
+            .\scripts\build_release.ps1 -SkipInstaller
+          }
+      - name: Upload candidate ZIP and checksum manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: zones-windows-candidate
+          path: |
+            dist/ZONES-v*.zip
+            dist/ZONES-v*-artifacts.json
+          if-no-files-found: error
+      - name: Upload candidate installer
+        if: ${{ inputs.build_installer }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: zones-windows-installer
+          path: dist/ZONES-v*/installer/ZONES-Setup-*.exe
+          if-no-files-found: error
