@@ -6,6 +6,7 @@ import json
 import os
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 
 DEFAULT_TTL_SECONDS = 15
@@ -66,3 +67,22 @@ def verify_envelope(envelope: dict[str, Any], ttl_seconds: int = DEFAULT_TTL_SEC
         raise SignatureError("Invalid signature")
 
     return payload
+
+
+def local_command_http_request(headers: Any) -> bool:
+    """Block cross-origin browser commands and DNS rebinding on the local dashboard."""
+    host = str(headers.get("Host", "")).strip()
+    try:
+        parsed = urlsplit("http://" + host)
+        if (parsed.hostname not in {"localhost", "127.0.0.1", "::1"} or
+                parsed.username is not None or parsed.password is not None or
+                parsed.path or parsed.query or parsed.fragment):
+            return False
+        # Accessing port also rejects malformed ports.
+        _ = parsed.port
+    except ValueError:
+        return False
+    origin = headers.get("Origin")
+    if origin is not None and origin != "http://" + host:
+        return False
+    return str(headers.get("Sec-Fetch-Site", "")).lower() not in {"cross-site", "same-site"}
