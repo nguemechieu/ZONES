@@ -109,6 +109,11 @@ class WebSocketBridgeServer:
                 return payload
             raise SignatureError("Verified envelope did not produce a JSON object payload")
         except SignatureError:
+            # Signed-looking envelopes must never fall back to unauthenticated JSON.
+            if not isinstance(envelope, dict) or any(
+                key in envelope for key in ("signature", "timestamp")
+            ):
+                raise
             remote = getattr(websocket, "remote_address", None)
             remote_host = ""
             if isinstance(remote, tuple) and remote:
@@ -249,6 +254,15 @@ class WebSocketBridgeServer:
             status = str(payload.get("status", ""))
             message = str(payload.get("message", ""))
 
+            self.feed_service.record_command_result(
+                command_id=command_id,
+                status=status,
+                message=message,
+                extras={
+                    "account_id": str(payload.get("account_id", "")),
+                    "symbol": str(payload.get("symbol", "")),
+                },
+            )
             self.audit_logger.log_command(
                 command_id=command_id,
                 action="command_ack",
