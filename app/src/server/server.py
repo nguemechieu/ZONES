@@ -8,10 +8,12 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from src.db.repository.learning_repository import LearningRepository
 from ..execution.portfolio import build_portfolio_analysis
+from ..execution.security import local_command_http_request
 from .bridge import LiveFeedService
 from .engine_config import EngineConfig
 
@@ -1719,6 +1721,7 @@ def _chart_page_html(
       <div class="card">
         <h2>Queue MT4 Command</h2>
         <form method="post" action="/api/commands/browser">
+          <input type="hidden" name="idempotency_key" value="{uuid4().hex}">
           <input type="hidden" name="account_id" value="{escape(str(payload.get('account', {}).get('account_id', '')))}">
           <input type="hidden" name="symbol" value="{escape(str(payload.get('symbol', '')))}">
           <input type="hidden" name="timeframe" value="{escape(selected_timeframe)}">
@@ -2219,6 +2222,9 @@ class Server:
                         return
                     self._send_json(result, status=HTTPStatus.CREATED)
                     return
+                if parsed.path in {"/api/commands", "/api/commands/browser"} and not local_command_http_request(self.headers):
+                    self._send_json({"status": "blocked", "message": "Local same-origin command required."}, status=403)
+                    return
                 if parsed.path == "/api/commands":
                     try:
                         length = int(self.headers.get("Content-Length", "0"))
@@ -2229,6 +2235,7 @@ class Server:
                             symbol=str(payload.get("symbol", "")),
                             command_type=str(payload.get("command_type", "")),
                             params=dict(payload.get("params", {})),
+                            request_key=payload.get("idempotency_key"),
                         )
                     except ValueError as exc:
                         self._send_json({"status": "error", "message": str(exc)}, status=HTTPStatus.BAD_REQUEST)
@@ -2273,6 +2280,7 @@ class Server:
                             symbol=symbol_name,
                             command_type=command_type,
                             params=params,
+                            request_key=str(form.get("idempotency_key") or "") or None,
                         )
                     except Exception as exc:
                         redirect_query = urlencode(
