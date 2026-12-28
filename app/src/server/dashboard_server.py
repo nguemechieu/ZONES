@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging import Logger
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 from urllib.parse import quote, unquote, parse_qs, urlencode, urlparse, urlsplit, urlunsplit
 
 from src.db.repository.learning_repository import LearningRepository
@@ -22,6 +23,7 @@ from src.execution.system_state import (
     mask_database_url,
 )
 from src.execution.backtesting import build_backtest_analysis
+from src.execution.security import local_command_http_request
 from src.execution.portfolio import build_portfolio_analysis
 from src.server.bridge import LiveFeedService
 from src.server.engine_config import EngineConfig
@@ -1209,6 +1211,7 @@ def _chart_page_html(
         <span class="pill">TV Source: {escape(resolved_tv_symbol)}</span>
       </div>
       <form method="post" action="/api/commands" class="chart-command-form">
+        <input type="hidden" name="idempotency_key" value="{uuid4().hex}">
         <input type="hidden" name="account_id" value="{escape(account_id, quote=True)}">
         <input type="hidden" name="symbol" value="{escape(current_symbol, quote=True)}">
         <input type="hidden" name="timeframe" value="{escape(selected_timeframe, quote=True)}">
@@ -2524,6 +2527,9 @@ class DashboardServer:
                     return
 
                 if parsed.path in {"/api/commands", "/api/commands/cancel"}:
+                    if not local_command_http_request(self.headers):
+                        self._send_json({"status": "blocked", "message": "Local same-origin command required."}, status=403)
+                        return
                     account_id = str(form.get("account_id", [""])[0])
                     symbol = str(form.get("symbol", [""])[0]).upper()
                     timeframe = str(form.get("timeframe", ["5M"])[0])
@@ -2580,6 +2586,7 @@ class DashboardServer:
                             symbol=symbol,
                             command_type=command_type,
                             params=params,
+                            request_key=str(form.get("idempotency_key", [""])[0]) or None,
                         )
                         self._redirect(command_redirect("message", "Command queued"))
                     except Exception as exc:
