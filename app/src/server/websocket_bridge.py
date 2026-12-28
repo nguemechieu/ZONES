@@ -262,15 +262,20 @@ class WebSocketBridgeServer:
             status = str(payload.get("status", ""))
             message = str(payload.get("message", ""))
 
-            self.feed_service.record_command_result(
-                command_id=command_id,
-                status=status,
-                message=message,
-                extras={
-                    "account_id": str(payload.get("account_id", "")),
-                    "symbol": str(payload.get("symbol", "")),
-                },
-            )
+            try:
+                result = self.feed_service.record_command_result(
+                    command_id=command_id,
+                    status=status,
+                    message=message,
+                    extras={
+                        "account_id": str(payload.get("account_id", "")),
+                        "symbol": str(payload.get("symbol", "")),
+                    },
+                )
+            except ValueError as exc:
+                COMMANDS_TOTAL.labels(action, "reconciliation_required").inc()
+                return {"status": "error", "code": "ack_reconciliation_required",
+                        "command_id": command_id, "message": str(exc)}
             self.audit_logger.log_command(
                 command_id=command_id,
                 action="command_ack",
@@ -280,7 +285,7 @@ class WebSocketBridgeServer:
                 metadata={"message": message},
             )
             COMMANDS_TOTAL.labels(action, "ok").inc()
-            return {"status": "ok"}
+            return {"status": "ok", "command_id": result["command_id"], "result_status": result["status"]}
 
         if action == "queue_command":
             if not payload.get("idempotency_key"):
