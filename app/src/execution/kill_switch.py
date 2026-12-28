@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any
 
 
 class GlobalKillSwitch:
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._enabled = False
         self._reason = ""
         self._activated_at = ""
@@ -36,6 +37,12 @@ class GlobalKillSwitch:
                 "activated_at": self._activated_at,
             }
 
+    @contextmanager
+    def command_guard(self):
+        """Serialize command admission/claim with operator activation."""
+        with self._lock:
+            yield
+
     def assert_allows(self, action: str) -> None:
         with self._lock:
             if not self._enabled:
@@ -49,6 +56,7 @@ class GlobalKillSwitch:
                 "sell_limit",
                 "buy_stop",
                 "sell_stop",
+                "modify_ticket",
             }
 
             if action in blocked_actions:
