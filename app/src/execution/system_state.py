@@ -88,7 +88,7 @@ class SignalModelService:
         return payload if isinstance(payload, dict) else {}
 
     def train(self, repository: Any, min_feedback_samples: int = 3) -> dict[str, Any]:
-        feedback = repository.feedback_rows()
+        feedback = repository.feedback_rows_for_training()
         report_count = repository.connection_health().get("report_count", 0)
         wins = sum(1 for row in feedback if str(row.get("outcome", "")).lower() == "win")
         losses = sum(1 for row in feedback if str(row.get("outcome", "")).lower() == "loss")
@@ -116,6 +116,12 @@ class SignalModelService:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(model, indent=2), encoding="utf-8")
         return model
+
+    def status(self) -> dict[str, Any]:
+        return self.load_model() or {"status": "warming_up", "summary": "No model trained yet."}
+
+    def train_from_repository(self, repository: Any, min_feedback_samples: int = 3) -> dict[str, Any]:
+        return self.train(repository, min_feedback_samples)
 
     def score_report(self, payload: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         model = self.load_model()
