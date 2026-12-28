@@ -72,6 +72,9 @@ int g_lastCommandIndex = 0;
 datetime g_lastBridgeSuccess = 0;
 string g_lastBridgeError = "";
 string g_commandAckSymbol = "";
+string g_unjournaledAck = "";
+string g_unjournaledId = "";
+string g_unjournaledScope = "";
 int g_bridgeFailureCount = 0;
 
 struct ZoneRecord
@@ -298,17 +301,18 @@ bool EnsureWebSocket()
 //+------------------------------------------------------------------+
 //|                                                                  |
 //+------------------------------------------------------------------+
-bool WsRequest(string requestJson, string &replyJson)
+bool WsRequest(string requestJson, string &replyJson, bool retryAllowed=true)
   {
    replyJson = "";
    if(!EnableBridgePosting)
       return false;
 
-   for(int attempt = 0; attempt <= BridgeRetryCount; attempt++)
+   int lastAttempt = retryAllowed ? (int)MathMax(0, BridgeRetryCount) : 0;
+   for(int attempt = 0; attempt <= lastAttempt; attempt++)
      {
       if(!EnsureWebSocket())
         {
-         if(attempt < BridgeRetryCount)
+         if(attempt < lastAttempt)
             Sleep(BridgeRetryDelayMs);
          continue;
         }
@@ -318,7 +322,7 @@ bool WsRequest(string requestJson, string &replyJson)
          g_lastBridgeError = "send:" + IntegerToString(g_ws.LastError());
          Print("ZONES bridge send failed: ", g_ws.LastError(), " attempt=", attempt + 1);
          g_ws.Close();
-         if(attempt < BridgeRetryCount)
+         if(attempt < lastAttempt)
             Sleep(BridgeRetryDelayMs);
          continue;
         }
@@ -328,7 +332,7 @@ bool WsRequest(string requestJson, string &replyJson)
          g_lastBridgeError = "receive:" + IntegerToString(g_ws.LastError());
          Print("ZONES bridge receive failed: ", g_ws.LastError(), " attempt=", attempt + 1);
          g_ws.Close();
-         if(attempt < BridgeRetryCount)
+         if(attempt < lastAttempt)
             Sleep(BridgeRetryDelayMs);
          continue;
         }
@@ -345,6 +349,162 @@ bool WsRequest(string requestJson, string &replyJson)
 //+------------------------------------------------------------------+
 //|                                                                  |
 //+------------------------------------------------------------------+
+// The journal contains only terminal acknowledgements, never executable commands.
+bool ValidAckCommandId(string commandId)
+  {
+   if(StringLen(commandId) != 36 || StringSubstr(commandId, 0, 4) != "cmd-")
+      return false;
+   for(int index = 4; index < StringLen(commandId); index++)
+     {
+      int ch = StringGetCharacter(commandId, index);
+      if(!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+         return false;
+     }
+   return true;
+  }
+
+string AckFolder()
+  {
+   return "ZONES_ack_v1\\" + TerminalAccountId() + "\\";
+  }
+
+string AckScope()
+  {
+   return TerminalAccountId() + "\n" + AccountServer() + "\n" + BridgeWebSocketUrl;
+  }
+
+string AckPath(string commandId)
+  {
+   return AckFolder() + commandId + ".ack";
+  }
+
+bool ReadAckRecord(string path, string commandId, string &request)
+  {
+   request = "";
+   int handle = FileOpen(path, FILE_READ|FILE_TXT|FILE_UNICODE|FILE_SHARE_READ);
+   if(handle == INVALID_HANDLE)
+      return false;
+   if(FileSize(handle) > 65536)
+     {
+      FileClose(handle);
+      return false;
+     }
+   string version = FileReadString(handle);
+   string account = FileReadString(handle);
+   string broker = FileReadString(handle);
+   string bridge = FileReadString(handle);
+   string content = FileReadString(handle);
+   string marker = FileReadString(handle);
+   FileClose(handle);
+   if(version != "ZONES_ACK_V1" || account != TerminalAccountId() ||
+      broker != AccountServer() || bridge != BridgeWebSocketUrl || marker != "END")
+      return false;
+   if(!ValidAckCommandId(commandId) || JsonValue(content, "action") != "command_ack" ||
+      JsonValue(content, "id") != commandId || JsonValue(content, "account_id") != account ||
+      JsonValue(content, "symbol") == "")
+      return false;
+   request = content;
+   return true;
+  }
+
+bool PersistAckRecord(string commandId, string request)
+  {
+   string path = AckPath(commandId);
+   string existing = "";
+   // Never overwrite or repair a conflicting/partial record.
+   if(FileIsExist(path))
+      return ReadAckRecord(path, commandId, existing) && existing == request;
+   int handle = FileOpen(path, FILE_WRITE|FILE_TXT|FILE_UNICODE);
+   if(handle == INVALID_HANDLE)
+      return false;
+   string record = "ZONES_ACK_V1\r\n" + TerminalAccountId() + "\r\n" +
+                   AccountServer() + "\r\n" + BridgeWebSocketUrl + "\r\n" +
+                   request + "\r\nEND\r\n";
+   uint written = FileWriteString(handle, record);
+   FileFlush(handle);
+   FileClose(handle);
+   if(written == 0)
+      return false;
+   return ReadAckRecord(path, commandId, existing) && existing == request;
+  }
+
+// 1 = durable server confirmation, 0 = no matching confirmation, -1 = operator review.
+int SendAckReceipt(string commandId, string request)
+  {
+   string reply = "";
+   if(!WsRequest(request, reply))
+      return 0;
+   if(JsonValue(reply, "command_id") != commandId)
+      return 0;
+   if(JsonValue(reply, "status") == "ok")
+      return 1;
+   if(JsonValue(reply, "code") == "ack_reconciliation_required")
+      return -1;
+   return 0;
+  }
+
+void FinishAckRecord(string commandId, int receipt)
+  {
+   string path = AckPath(commandId);
+   if(receipt == 1)
+     {
+      if(!FileDelete(path))
+         Print("ZONES acknowledgement confirmed; journal cleanup will retry: ", commandId);
+     }
+   else if(receipt == -1)
+     {
+      // Keep the original result for manual review; never retry the broker command.
+      if(!FileMove(path, 0, AckFolder() + commandId + ".review", 0))
+         Print("ZONES acknowledgement requires review; could not move journal: ", commandId);
+      else
+         Print("ZONES acknowledgement requires manual reconciliation: ", commandId);
+     }
+  }
+
+void RetryJournaledAcks()
+  {
+   string filename = "";
+   long search = FileFindFirst(AckFolder() + "cmd-*.ack", filename);
+   if(search == INVALID_HANDLE)
+      return;
+   int attempts = 0;
+   do
+     {
+      if(StringLen(filename) != 40 || StringSubstr(filename, 36) != ".ack")
+         continue;
+      string commandId = StringSubstr(filename, 0, 36);
+      string request = "";
+      if(!ReadAckRecord(AckFolder() + filename, commandId, request))
+        {
+         Print("ZONES acknowledgement journal belongs to another scope or is incomplete: ", filename);
+         continue;
+        }
+      int receipt = SendAckReceipt(commandId, request);
+      FinishAckRecord(commandId, receipt);
+      attempts++;
+      if(receipt == 0 || attempts >= 4)
+         break;
+     }
+   while(FileFindNext(search, filename));
+   FileFindClose(search);
+  }
+
+bool RecoverUnjournaledAck()
+  {
+   if(g_unjournaledAck == "")
+      return true;
+   if(g_unjournaledScope != AckScope())
+      return false; // Do not send a previous account/broker's result into a different scope.
+   if(!PersistAckRecord(g_unjournaledId, g_unjournaledAck))
+      return false;
+   int receipt = SendAckReceipt(g_unjournaledId, g_unjournaledAck);
+   FinishAckRecord(g_unjournaledId, receipt);
+   g_unjournaledAck = "";
+   g_unjournaledId = "";
+   g_unjournaledScope = "";
+   return true;
+  }
+
 bool SendCommandAck(string commandId, string status, string message)
   {
    string req =
@@ -357,11 +517,18 @@ bool SendCommandAck(string commandId, string status, string message)
       "\"message\":\"" + EscapeJson(message) + "\""
       "}";
 
-   string reply = "";
-   if(!WsRequest(req, reply))
+   if(!PersistAckRecord(commandId, req))
+     {
+      // Pause further bridge fetches on this EA until the result can be journaled.
+      g_unjournaledAck = req;
+      g_unjournaledId = commandId;
+      g_unjournaledScope = AckScope();
+      Print("ZONES acknowledgement journal write failed; reconcile command ", commandId);
       return false;
-
-   return JsonValue(reply, "status") == "ok";
+     }
+   int receipt = SendAckReceipt(commandId, req);
+   FinishAckRecord(commandId, receipt);
+   return receipt == 1;
   }
 
 //+------------------------------------------------------------------+
@@ -1126,7 +1293,9 @@ void PollCommandQueueForSymbol(string symbolName)
          "}";
 
       string reply = "";
-      if(!WsRequest(request, reply))
+      // A lost fetch response may already have consumed a server-side command.
+      // Never automatically issue another fetch as a retry of that request.
+      if(!WsRequest(request, reply, false))
          return;
 
       string status = JsonValue(reply, "status");
@@ -1137,8 +1306,21 @@ void PollCommandQueueForSymbol(string symbolName)
       if(response == "")
          return;
 
+      string commandId = CommandValue(response, "id");
+      if(!ValidAckCommandId(commandId))
+        {
+         Print("ZONES invalid command identifier; no broker action taken.");
+         return;
+        }
+      if(FileIsExist(AckPath(commandId)) || FileIsExist(AckFolder() + commandId + ".review"))
+        {
+         Print("ZONES command already has terminal acknowledgement evidence; not executing: ", commandId);
+         return;
+        }
       ExecuteCommand(response);
       processed++;
+      if(g_unjournaledAck != "")
+         return;
      }
   }
 
@@ -1147,6 +1329,9 @@ void PollCommandQueueForSymbol(string symbolName)
 //+------------------------------------------------------------------+
 void PollCommands()
   {
+   if(!RecoverUnjournaledAck())
+      return;
+   RetryJournaledAcks();
    if(!PostAllMarketWatchSymbols)
      {
       PollCommandQueueForSymbol(Symbol());
@@ -1163,6 +1348,8 @@ void PollCommands()
          continue;
 
       PollCommandQueueForSymbol(symbolName);
+      if(g_unjournaledAck != "")
+         return;
       processed++;
 
       if(MaxMarketWatchSymbols > 0 && processed >= MaxMarketWatchSymbols)
