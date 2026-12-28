@@ -41,6 +41,9 @@ def _normalize_sqlite_url(database_url: str) -> Path:
         relative = raw[len("sqlite://") :]
         return Path(relative)
 
+    if "://" in raw:
+        raise ValueError("The active repository supports SQLite only; set a local SQLite database path.")
+
     # allow plain filesystem paths too
     return Path(raw)
 
