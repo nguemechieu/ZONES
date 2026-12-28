@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import time
@@ -69,8 +70,16 @@ def verify_envelope(envelope: dict[str, Any], ttl_seconds: int = DEFAULT_TTL_SEC
     return payload
 
 
-def local_command_http_request(headers: Any) -> bool:
+def local_command_http_request(headers: Any, peer: Any) -> bool:
     """Block cross-origin browser commands and DNS rebinding on the local dashboard."""
+    try:
+        address = ipaddress.ip_address(peer[0])
+        # IPv4-mapped IPv6 addresses may be returned by a dual-stack listener.
+        mapped = getattr(address, "ipv4_mapped", None)
+        if not (address.is_loopback or (mapped is not None and mapped.is_loopback)):
+            return False
+    except (ValueError, TypeError, IndexError):
+        return False
     host = str(headers.get("Host", "")).strip()
     try:
         parsed = urlsplit("http://" + host)
