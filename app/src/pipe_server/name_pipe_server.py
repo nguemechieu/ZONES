@@ -194,7 +194,8 @@ class NamedPipeBridgeServer:
                 COMMANDS_TOTAL.labels(action, "ok").inc()
                 return json.dumps({"status": "ok", "kill_switch": self.kill_switch.snapshot()})
 
-            self.kill_switch.assert_allows(action)
+            if action != "queue_command":
+                self.kill_switch.assert_allows(action)
 
             if action == "fetch_next_command":
                 account_id = str(payload.get("account_id", ""))
@@ -233,6 +234,7 @@ class NamedPipeBridgeServer:
                     symbol=str(payload.get("symbol", "")),
                     command_type=str(payload.get("command_type", "")),
                     params=dict(payload.get("params", {})),
+                    request_key=payload.get("idempotency_key"),
                 )
                 self.audit_logger.log_command(
                     command_id=str(command.get("id", "")),
