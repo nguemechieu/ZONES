@@ -1,33 +1,28 @@
-# GitHub Release Checklist
+# GitHub and TradeAdviser release checklist
 
-## Preflight
+## Source and development gate
 
-- Confirm `src/version.py` matches the intended release version.
-- Review release notes and breaking changes.
-- Confirm no secrets, `.env`, local logs, or credentials are present in the release folder.
+- [ ] Owner-reviewed version in app/src/version.py; clean exact commit on reviewed release branch.
+- [ ] Dev/master CI passes on the exact reviewed revision (Windows/Linux).
+- [ ] Dependency, security and secret audit completed; source licenses/distribution rights reviewed.
+- [ ] Git LFS assets resolved, current source EA and websocket include present.
+- [ ] Windows candidate workflow or approved local release script completed without skipping tests.
 
-## Build And Verify
+## Verification (do not publish yet)
 
-- Run `.\scripts\build_release.ps1`
-- Verify tests passed.
-- Verify `dist\ZONES-vX.Y.Z\app\ZONES\ZONES.exe` exists.
-- Verify `dist\ZONES-vX.Y.Z\MT4\` contains the expected MT4 files.
-- Verify `dist\ZONES-vX.Y.Z.zip` exists.
-- Verify `dist\ZONES-vX.Y.Z\installer\ZONES-Setup-X.Y.Z.exe` exists if Inno Setup was available.
+- [ ] Candidate manifest includes the correct source commit and all required files.
+- [ ] Windows installer signed with authorized trusted certificate and verified; ZIP integrity verified. Regenerate and compare checksum evidence after any signing or rebuild.
+- [ ] Clean Windows install/upgrade/uninstall and portable ZIP smoke checked; GUI assets visible.
+- [ ] Local dashboard, metrics and bridge ports remain restricted; no secrets or runtime data in artifacts.
+- [ ] MetaEditor compilation, demo trade authorization, acknowledgement/restart recovery and exact broker reconciliation verified (no live funds).
+- [ ] Independent security/eligibility review and owner approval documented.
 
-## GitHub Release Steps
+## Publication only after owner approval
 
-- Create or update the release branch if needed.
-- Create the git tag for `vX.Y.Z`.
-- Push the tag to GitHub.
-- Create the GitHub Release entry.
-- Upload `ZONES-Setup-X.Y.Z.exe`.
-- Upload `ZONES-vX.Y.Z.zip`.
-- Paste release notes with highlights, fixes, known issues, and upgrade notes.
+- [ ] User promotes reviewed commit and creates matching vX.Y.Z tag/release from that exact commit.
+- [ ] Attach the reviewed Windows installer, ZIP and detached artifact manifest with exact sizes/digests.
+- [ ] Record notes with known limitations, prerequisites and rollback/upgrade guidance.
+- [ ] Approve only those immutable versioned artifact URLs for TradeAdviser.org/download. Do not automatically import old GitHub assets, replace bytes at a version URL or treat a candidate as stable.
+- [ ] Check catalog version, platform, checksum and file download against the approved manifest, then verify withdrawal and support process.
 
-## Post Release
-
-- Smoke test the installer on a clean Windows machine.
-- Smoke test the zip package on a clean Windows machine.
-- Confirm the dashboard opens and MT4 bridge ports are reachable.
-- Confirm runtime files are being created under `%ProgramData%\ZONES`.
+No automatic package/image publication or live financial action is performed by candidate workflows.

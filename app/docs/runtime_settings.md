@@ -6,17 +6,17 @@ The system page is available at:
 http://127.0.0.1:8787/system
 ```
 
-It lets the user configure database credentials, Telegram notifications, and the default chart symbol without editing environment variables.
+It exposes local database settings, Telegram notifications, and the default chart symbol. Keep the UI on loopback only.
 
 ## Database Settings
 
 Use the database section to enter:
 
-- Database URL or host, for example `sqlite:///C:/ProgramData/ZONES/data/zones.db` or `postgresql://host:5432/zones`
+- SQLite database URL, for example `sqlite:///C:/ProgramData/ZONES/data/zones.db`. The older remote connection fields do not establish PostgreSQL or remote database support.
 - Database username
 - Database password
 
-ZONES stores the effective URL in runtime settings and masks secrets in the status view. If a password field is left blank on save, the existing stored password is kept.
+ZONES stores the effective URL in runtime settings and masks secrets in the status view. Masking is not encryption at rest; restrict OS access to the file. If a password field is left blank on save, the existing stored password is kept.
 
 ## Telegram Settings
 

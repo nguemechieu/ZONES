@@ -1,99 +1,46 @@
-# ZONES Release Guide
+# ZONES release guide
 
-## Release Outputs
+## Candidate delivery
 
-The Windows release build creates:
+ZONES is built for Windows and MT4. Version 1.0.1 is an unpublished development candidate, not a stable claim. The old 1.0.0 GitHub prod release (April 24, 2026) points to commit d838863eee301ccfea8938865831dfb687037e78 and has a recorded SHA-256 checksum; this does not establish current source, code signing or functional acceptance. Do not republish or promote that installer.
 
-- `dist\ZONES-vX.Y.Z\app\ZONES\...` for the PyInstaller app bundle
-- `dist\ZONES-vX.Y.Z\MT4\...` for MT4 files kept separate from the Python app
-- `dist\ZONES-vX.Y.Z\docs\...` for release docs
-- `dist\ZONES-vX.Y.Z\installer\ZONES-Setup-X.Y.Z.exe` when Inno Setup is installed
-- `dist\ZONES-vX.Y.Z.zip` for GitHub release upload
+Work on a feature branch and integrate into dev after review. Only the owner may promote reviewed and CI-passing code to master; release packaging must not deploy or publish packages/images automatically.
 
-## Python Entry Point
+## Build on clean Windows
 
-The packaged executable starts from:
-
-- `zones.py`
-
-That launcher creates the desktop utility and starts:
-
-- `DashboardServer`
-- `WebSocketBridgeServer`
-- `NamedPipeBridgeServer`
-
-## PyInstaller
-
-Release builds use:
-
-- `ZONES.spec`
-
-The spec bundles:
-
-- `zones.py`
-- `src/assets/Zones.png`
-- `src/assets/Zones.ico`
-- PySide6 runtime files
-- WebSocket package metadata and hidden imports
-
-## Build Command
-
-From a clean Windows clone:
+Use Python 3.12, Git LFS, and Inno Setup 6 for installer builds. Check out the exact reviewed commit, resolve LFS assets, and verify the checkout is clean. The build uses app/src/version.py as the sole release version; override must match.
 
 ```powershell
+git lfs pull
+python scripts/release_manifest.py check-assets
 .\scripts\build_release.ps1
 ```
 
-Optional flags:
+For a ZIP-only candidate (no installer), explicitly pass -SkipInstaller. The Windows Actions workflow **Verify Windows release candidate (no publish)** is manually dispatched; it builds candidate artifacts, never a GitHub release or PyPI publication. If Inno Setup is missing, a requested installer build fails. -SkipTests is for packaging troubleshooting only; its manifest records skipped tests and cannot be approved.
 
-```powershell
-.\scripts\build_release.ps1 -SkipInstaller
-.\scripts\build_release.ps1 -SkipTests
-.\scripts\build_release.ps1 -PythonExe C:\Python314\python.exe
-```
+PyInstaller starts app/ZONES.py, installs runtime dependencies and bundles the required local logo/icon. The current source EA and its websocket include and ZigZag indicator are staged from app/MQL4. No tracked older EX4, application secrets, unknown bridge DLL or user preset is copied. MetaEditor compilation is part of acceptance, not claimed by the Python build.
 
-## Build Script Responsibilities
+## Files and provenance
 
-The release script:
+Expected outputs (X.Y.Z is the source version):
 
-1. Removes prior build output.
-2. Creates or reuses `.venv-release`.
-3. Installs runtime, dev, and build dependencies.
-4. Runs `unittest` discovery when tests exist.
-5. Builds the app with PyInstaller.
-6. Creates `dist\ZONES-vX.Y.Z`.
-7. Copies docs and MT4 files into the release folder.
-8. Builds the Inno Setup installer when `ISCC.exe` is available.
-9. Creates `dist\ZONES-vX.Y.Z.zip`.
+- dist\ZONES-vX.Y.Z\app\ZONES\ZONES.exe plus its runtime
+- dist\ZONES-vX.Y.Z\docs\ and dist\ZONES-vX.Y.Z\MQL4\
+- dist\ZONES-vX.Y.Z\release-manifest.json (source commit, candidate status, staged file sizes and SHA-256)
+- dist\ZONES-vX.Y.Z\installer\ZONES-Setup-X.Y.Z.exe when installer requested
+- dist\ZONES-vX.Y.Z.zip
+- dist\ZONES-vX.Y.Z-artifacts.json (exact archive and installer size/hash, source version and commit).
 
-## MT4 Release Contents
+The manifests are generated from bytes on disk. They record candidate status, not automated approval, code-signature evidence, independent review or proof of successful trades. Verify artifact hashes again after signing; signing changes file bytes. If an installer is signed, regenerate staging manifest/archive and detached artifact hashes before the release review. Never edit a hash to make an unrelated artifact look valid.
 
-The release currently packages the MT4 files required for the ZONES workflow:
+## Acceptance before publication
 
-- `Experts\ZONES.mq4`
-- `Experts\ZONES.ex4` when present
-- `Include\ZonesBridge.mqh`
-- `Libraries\ZonesBridge.dll` when present
-- `Indicators\ZigZag.mq4`
-- `Indicators\ZigZag.ex4` when present
-- `Presets\setting.set`
-- `Images\zones_ea.ico`
+- Required Python CI on exact release commit (Windows and Linux), no failed or skipped mandatory tests; dependency and secret review.
+- Verify staging contents/manifest against the exact commit; scan installer and bundle for sensitive files and malware. Use a trusted Windows code-signing identity and verify Authenticode after signing.
+- On a clean Windows machine, install and uninstall the package, run the launcher, check logs, loopback ports, GUI assets and retained data. Run the ZIP separately.
+- Compile the current EA and indicator in MetaEditor. Attach to a demo account and verify read-only market data, exact symbol/account, controlled command acknowledgement, reconnect/restart recovery and broker-position reconciliation. No live funds in these release tests.
+- Independently review security and applicable trading permissions. Clarify license/distribution rights: the repository contains multiple license documents, which are retained unchanged.
 
-This keeps MT4 content explicit and separate from the Python runtime.
+After explicit owner approval, publish immutable versioned assets and release notes; supply exact URLs, version, SHA-256 and byte size to the TradeAdviser download catalog. A matching candidate manifest is necessary but not sufficient. Catalog entries must be explicitly approved. Remove withdrawn versions from the catalog; never silently replace bytes at the same version URL.
 
-## Installer
-
-The installer source lives at:
-
-- `installer\ZONES.iss`
-
-Installer behavior:
-
-- installs the application into `C:\Program Files\ZONES`
-- creates a Start Menu shortcut
-- can create a Desktop shortcut
-- includes documentation
-- includes MT4 files in `C:\Program Files\ZONES\MT4`
-- keeps writable data under `%ProgramData%\ZONES`
-- does not ship `.env`, secrets, logs, or local credentials
-
+The existing Dockerfile derives from a historical tag and has not passed current MT4 end-to-end review; it is not a supported customer installer or hosting target.

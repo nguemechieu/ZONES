@@ -6,6 +6,12 @@
 
 ZONES is a MetaTrader 4 trading application with a Python dashboard and an MT4 Expert Advisor. It combines the existing customer-defined supply/demand and market-structure logic with monitoring, backtesting, portfolio analysis and a local execution bridge.
 
+## Documentation and downloads
+
+- [ZONES documentation / wiki source](app/docs/wiki/Home.md) – onboarding, trading recovery, release and support.
+- [TradeAdviser downloads](https://www.tradeadviser.org/download) is the planned official distribution hub. The currently published historical Windows 1.0.0 installer is not verified against current source; wait for an approved release.
+- Development candidate version: **1.0.1**. This is not a published or live-trading-ready release.
+
 ## Architecture
 
 - **MT4 EA:** [app/MQL4/Experts/ZONES.mq4](app/MQL4/Experts/ZONES.mq4) manages market structure, local checks and broker-side execution.
@@ -65,7 +71,7 @@ The queue and completed results are persisted in SQLite. A new launcher session 
 
 1. Open your terminal's data folder in MetaTrader 4.
 2. Copy the EA and required include/indicator files from [app/MQL4](app/MQL4).
-3. Compile `Experts/ZONES.mq4` in MetaEditor; use your trusted, compatible bridge dependency and enable DLL imports only when required.
+3. Compile the bundled ZigZag indicator and current `Experts/ZONES.mq4` in MetaEditor; the active EA includes `websocket.mqh` and uses Windows' system winhttp.dll. Enable DLL access only for the reviewed EA and no unknown libraries.
 4. Start the Python launcher, then attach the EA to a **demo** chart.
 5. Verify snapshots, account/symbol scoping, charts, command acknowledgement and the MT4 Experts log.
 
@@ -116,6 +122,6 @@ CI executes the Python tests on Windows and Linux, checks critical syntax and bu
 
 ## Releases
 
-See [release instructions](app/docs/RELEASE.md) and [release checklist](app/docs/GITHUB_RELEASE_CHECKLIST.md). The legacy Docker workflow needs separate end-to-end validation before being used for deployment.
+See [release instructions](app/docs/RELEASE.md) and [release checklist](app/docs/GITHUB_RELEASE_CHECKLIST.md). Candidate packaging requires a clean exact commit, resolved Git LFS assets, required files and detached SHA-256 manifest. CI never publishes packages or images automatically. The legacy Docker image still derives from an historical source archive and needs separate end-to-end validation before deployment. No live order or release publication occurs during candidate checks.
 
 See [LICENSE](LICENSE) and [LICENSE.md](LICENSE.md).

@@ -2,7 +2,7 @@
 
 ## Current Architecture
 
-- `MQL4/Experts/ZONES.mq4` is the active MT4 EA.
+- `app/MQL4/Experts/ZONES.mq4` is the active MT4 EA.
 - MT4 owns:
   - market data extraction
   - ZigZag and Fractal driven zone detection
@@ -23,7 +23,7 @@
 - Primary bridge: localhost WebSocket on `ws://127.0.0.1:8090/ws`
 - Legacy compatibility: named-pipe server remains available on the Python side
 - Migration decision:
-  - WebSocket is the clean primary path for MT4 because it avoids a DLL-only dependency
+  - WebSocket is the primary path for MT4; the bundled websocket.mqh imports the Windows system winhttp.dll, rather than the historical custom pipe DLL
   - named pipes are kept for backward compatibility and existing tooling, but MT4 now works safely even if Python is offline
 
 ## Zone Model
@@ -97,7 +97,7 @@ MT4 treats this as advisory. Python does not execute trades directly.
 1. Start Python:
 
 ```powershell
-python zones.py
+python app/ZONES.py
 ```
 
 2. Attach `MQL4/Experts/ZONES.mq4` in MT4.
@@ -114,7 +114,7 @@ python zones.py
   - the corner label shows bridge error state when Python is unavailable
   - the EA keeps local zone analysis active even if the bridge is down
 - In Python:
-  - check `logs/zones.sqlite` for persisted reports
+  - check `app/data/zones.db` (source mode) for persisted reports
   - check `logs/ai_decisions.jsonl` for decision audit entries
   - check `/api/health` on the dashboard
 

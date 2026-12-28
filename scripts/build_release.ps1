@@ -28,21 +28,12 @@ function Invoke-Checked {
     }
 }
 
-function Copy-PathIfExists {
-    param(
-        [string]$Source,
-        [string]$Destination
-    )
-
-    if (-not (Test-Path -LiteralPath $Source)) {
-        return
+function Copy-RequiredFile {
+    param([string]$Source, [string]$Destination)
+    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) {
+        throw "Required release file missing: $Source"
     }
-
-    $parent = Split-Path -Parent $Destination
-    if ($parent) {
-        New-Item -ItemType Directory -Force -Path $parent | Out-Null
-    }
-
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
     Copy-Item -LiteralPath $Source -Destination $Destination -Force
 }
 
@@ -61,13 +52,18 @@ function Find-InnoSetupCompiler {
     return $null
 }
 
-if (-not $Version) {
-    $Version = & $PythonExe -c "from src.version import __version__; print(__version__)"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Unable to resolve application version from src/version.py"
-    }
-    $Version = $Version.Trim()
+# Resolve and validate the version BEFORE constructing or deleting output paths.
+$SourceVersion = & $PythonExe "scripts/release_manifest.py" "version"
+if ($LASTEXITCODE -ne 0) { throw "Cannot resolve application version" }
+$SourceVersion = $SourceVersion.Trim()
+if (-not $Version) { $Version = $SourceVersion }
+if ($Version -cne $SourceVersion) {
+    throw "Version must match app/src/version.py exactly: $SourceVersion"
 }
+$SourceCommit = & $PythonExe "scripts/release_manifest.py" "source"
+if ($LASTEXITCODE -ne 0) { throw "Build from a clean, exact Git checkout" }
+$SourceCommit = $SourceCommit.Trim()
+Invoke-Checked -FilePath $PythonExe -Arguments @("scripts/release_manifest.py", "check-assets")
 
 $VenvPath = Join-Path $RepoRoot ".venv-release"
 $VenvPython = Join-Path $VenvPath "Scripts\python.exe"
@@ -76,12 +72,13 @@ $PyInstallerDist = Join-Path $RepoRoot "dist\ZONES"
 $ReleaseRoot = Join-Path $RepoRoot "dist\ZONES-v$Version"
 $ReleaseAppRoot = Join-Path $ReleaseRoot "app\ZONES"
 $ReleaseDocsRoot = Join-Path $ReleaseRoot "docs"
-$ReleaseMt4Root = Join-Path $ReleaseRoot "MT4"
+$ReleaseMt4Root = Join-Path $ReleaseRoot "MQL4"
 $ReleaseInstallerRoot = Join-Path $ReleaseRoot "installer"
 $ReleaseZip = Join-Path $RepoRoot "dist\ZONES-v$Version.zip"
+$ArtifactManifest = Join-Path $RepoRoot "dist\ZONES-v$Version-artifacts.json"
 
 Write-Step "Cleaning previous build artifacts"
-@($BuildPath, $PyInstallerDist, $ReleaseRoot, $ReleaseZip) | ForEach-Object {
+@($BuildPath, $PyInstallerDist, $ReleaseRoot, $ReleaseZip, $ArtifactManifest) | ForEach-Object {
     if (Test-Path -LiteralPath $_) {
         Remove-Item -LiteralPath $_ -Recurse -Force
     }
@@ -99,7 +96,10 @@ if (Test-Path -LiteralPath "requirements.txt") {
 }
 Invoke-Checked -FilePath $VenvPython -Arguments @("-m", "pip", "install", "-e", ".[dev,build]")
 
-if ((Test-Path -LiteralPath "tests") -and (-not $SkipTests)) {
+if ($SkipTests) {
+    Write-Warning "Tests skipped: development-only packaging. Do not distribute or approve this candidate."
+}
+if (-not $SkipTests) {
     Write-Step "Running automated tests"
     Invoke-Checked -FilePath $VenvPython -Arguments @("-m", "unittest", "discover", "-s", "tests")
 }
@@ -112,64 +112,33 @@ New-Item -ItemType Directory -Force -Path $ReleaseAppRoot, $ReleaseDocsRoot, $Re
 Copy-Item -Path (Join-Path $PyInstallerDist "*") -Destination $ReleaseAppRoot -Recurse -Force
 
 Write-Step "Collecting documentation"
-$docFiles = @(
-    "README.md",
-    "LICENSE.md",
-    "docs\INSTALL.md",
-    "docs\RELEASE.md",
-    "docs\TROUBLESHOOTING.md",
-    "docs\GITHUB_RELEASE_CHECKLIST.md",
-    "docs\mt4-python-architecture.md"
-)
-foreach ($doc in $docFiles) {
-    $source = Join-Path $RepoRoot $doc
-    $destination = Join-Path $ReleaseDocsRoot ([System.IO.Path]::GetFileName($doc))
-    Copy-PathIfExists -Source $source -Destination $destination
+foreach ($doc in @("README.md", "SECURITY.md", "LICENSE", "LICENSE.md")) {
+    Copy-RequiredFile -Source (Join-Path $RepoRoot $doc) -Destination (Join-Path $ReleaseDocsRoot $doc)
 }
+Copy-Item -Path (Join-Path $RepoRoot "app\docs\*") -Destination $ReleaseDocsRoot -Recurse -Force
 
-Write-Step "Collecting MT4 release files"
+Write-Step "Collecting current MT4 sources (no stale compiled EA, third-party DLL, or user preset)"
 $mt4Files = @(
-    @{ Source = "MQL4\Experts\ZONES.mq4"; Destination = "Experts\ZONES.mq4" },
-    @{ Source = "MQL4\Experts\ZONES.ex4"; Destination = "Experts\ZONES.ex4" },
-    @{ Source = "MQL4\Include\ZonesBridge.mqh"; Destination = "Include\ZonesBridge.mqh" },
-    @{ Source = "MQL4\Libraries\ZonesBridge.dll"; Destination = "Libraries\ZonesBridge.dll" },
-    @{ Source = "MQL4\Indicators\ZigZag.mq4"; Destination = "Indicators\ZigZag.mq4" },
-    @{ Source = "MQL4\Indicators\ZigZag.ex4"; Destination = "Indicators\ZigZag.ex4" },
-    @{ Source = "MQL4\Presets\setting.set"; Destination = "Presets\setting.set" },
-    @{ Source = "MQL4\Images\zones_ea.ico"; Destination = "Images\zones_ea.ico" }
+    "Experts\ZONES.mq4",
+    "Include\websocket.mqh",
+    "Indicators\ZigZag.mq4"
 )
 foreach ($item in $mt4Files) {
-    $source = Join-Path $RepoRoot $item.Source
-    $destination = Join-Path $ReleaseMt4Root $item.Destination
-    Copy-PathIfExists -Source $source -Destination $destination
+    Copy-RequiredFile -Source (Join-Path $RepoRoot ("app\MQL4\" + $item)) -Destination (Join-Path $ReleaseMt4Root $item)
 }
-
-$manifest = @{
-    version = $Version
-    built_at = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss zzz")
-    executable = "app\ZONES\ZONES.exe"
-    docs = @(
-        "docs\INSTALL.md",
-        "docs\RELEASE.md",
-        "docs\TROUBLESHOOTING.md",
-        "docs\GITHUB_RELEASE_CHECKLIST.md"
-    )
-    mt4 = @(
-        "MT4\Experts\ZONES.mq4",
-        "MT4\Experts\ZONES.ex4",
-        "MT4\Include\ZonesBridge.mqh",
-        "MT4\Indicators\ZigZag.mq4",
-        "MT4\Indicators\ZigZag.ex4",
-        "MT4\Presets\setting.set"
-    )
-}
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $ReleaseRoot "release-manifest.json") -Encoding UTF8
+# Check the bundle before installer compilation. A failure must not create a release zip.
+$StageArgs = @(
+    "scripts/release_manifest.py", "stage", "--root", $ReleaseRoot,
+    "--version", $Version, "--commit", $SourceCommit
+)
+if ($SkipTests) { $StageArgs += "--tests-skipped" }
+Invoke-Checked -FilePath $VenvPython -Arguments $StageArgs
 
 if (-not $SkipInstaller) {
     Write-Step "Building Inno Setup installer"
     $iscc = Find-InnoSetupCompiler
     if ($null -eq $iscc) {
-        Write-Warning "Inno Setup 6 was not found. Skipping installer build."
+        throw "Inno Setup 6 not found. Install it or explicitly use -SkipInstaller for a zip-only candidate."
     }
     else {
         Invoke-Checked -FilePath $iscc -Arguments @(
@@ -180,13 +149,29 @@ if (-not $SkipInstaller) {
     }
 }
 
+Write-Step "Recording staged file checksums"
+$StageArgs = @(
+    "scripts/release_manifest.py", "stage", "--root", $ReleaseRoot,
+    "--version", $Version, "--commit", $SourceCommit
+)
+if ($SkipTests) { $StageArgs += "--tests-skipped" }
+Invoke-Checked -FilePath $VenvPython -Arguments $StageArgs
+
 Write-Step "Creating release zip archive"
 Compress-Archive -Path $ReleaseRoot -DestinationPath $ReleaseZip -Force
+$ManifestArgs = @(
+    "scripts/release_manifest.py", "artifacts", "--root", $ReleaseRoot,
+    "--version", $Version, "--commit", $SourceCommit, "--archive", $ReleaseZip
+)
+if (-not $SkipInstaller) { $ManifestArgs += "--expect-installer" }
+if ($SkipTests) { $ManifestArgs += "--tests-skipped" }
+Invoke-Checked -FilePath $VenvPython -Arguments $ManifestArgs
 
 Write-Host ""
-Write-Host "Release complete." -ForegroundColor Green
+Write-Host "Unpublished candidate complete (distribution not approved)." -ForegroundColor Green
 Write-Host "Folder : $ReleaseRoot"
 Write-Host "Zip    : $ReleaseZip"
+Write-Host "Hashes : $ArtifactManifest"
 if (-not $SkipInstaller) {
     Write-Host "Setup  : $ReleaseInstallerRoot"
 }

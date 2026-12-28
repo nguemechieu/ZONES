@@ -1,6 +1,6 @@
 #define MyAppName "ZONES"
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 #ifndef ReleaseRoot
   #define ReleaseRoot "..\dist\ZONES-v" + AppVersion
@@ -19,7 +19,7 @@ AppVersion={#AppVersion}
 AppPublisher=Sopotek Corporation
 AppPublisherURL=https://github.com/nguemechieu/ZONES
 AppSupportURL=https://github.com/nguemechieu/ZONES/issues
-AppUpdatesURL=https://github.com/nguemechieu/ZONES/releases
+AppUpdatesURL=https://www.tradeadviser.org/download
 DefaultDirName={autopf}\ZONES
 DefaultGroupName=ZONES
 DisableProgramGroupPage=yes
