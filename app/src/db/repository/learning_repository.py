@@ -339,6 +339,50 @@ class LearningRepository:
             "observations": observations,
         }
 
+    def zone_observations_before(
+        self, account_id: str, symbol: str, cutoffs: list[str],
+    ) -> list[dict[str, Any] | None]:
+        """Strictly prior observations for replay openings, in one consistent read transaction."""
+        account_id, symbol = str(account_id).strip(), str(symbol).strip().upper()
+        if not account_id or not symbol or len(cutoffs) > 1000:
+            raise ValueError("Replay requires account/symbol scope and at most 1000 cutoffs.")
+        times = [_as_of_utc(cutoff) for cutoff in cutoffs]
+        results: list[dict[str, Any] | None] = []
+        cache: dict[int, dict[str, Any]] = {}
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN")
+                for cutoff in times:
+                    row = conn.execute(
+                        """
+                        SELECT report_id, observed_at, observation_status
+                        FROM zone_observations
+                        WHERE account_id = ? AND symbol = ? AND observed_at < ?
+                        ORDER BY observed_at DESC, report_id DESC LIMIT 1
+                        """,
+                        (account_id, symbol, cutoff),
+                    ).fetchone()
+                    if row is None:
+                        results.append(None)
+                        continue
+                    report_id = row["report_id"]
+                    if report_id not in cache:
+                        report = conn.execute(
+                            "SELECT payload_json FROM reports WHERE id = ?", (report_id,)
+                        ).fetchone()
+                        payload = _from_json(report["payload_json"], {}) if report else {}
+                        status = row["observation_status"] if payload else "unavailable"
+                        provenance = (payload.get("metadata") or {}).get("backtest") or {}
+                        cache[report_id] = {
+                            "report_id": report_id,
+                            "observed_at": row["observed_at"],
+                            "status": status,
+                            "observed_timeframes": provenance.get("observed_timeframes", []),
+                            "zones": payload.get("zones", []) if status == "observed" else [],
+                        }
+                    results.append(cache[report_id])
+        return results
+
     def recent_reports(self, limit: int = 5) -> list[dict[str, Any]]:
         limit = max(1, int(limit))
 
