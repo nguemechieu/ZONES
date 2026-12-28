@@ -34,7 +34,7 @@ class WebSocketBridgeServer:
         self._server = None
 
     async def start(self) -> None:
-        self._server = await websockets.serve(self._handler, self.host, self.port)
+        self._server = await websockets.serve(self._handler, self.host, self.port, origins=[None])
         self.logger.info(
             "WebSocket bridge listening on ws://%s:%s", self.host, self.port
         )
@@ -59,7 +59,8 @@ class WebSocketBridgeServer:
                     payload = self._extract_payload(envelope, websocket)
                     action = str(payload.get("action", ""))
 
-                    self.kill_switch.assert_allows(action)
+                    if action != "queue_command":
+                        self.kill_switch.assert_allows(action)
                     response = self.process_payload(payload)
 
                     REQUEST_LATENCY.labels("websocket", action).observe(
@@ -120,6 +121,8 @@ class WebSocketBridgeServer:
                 remote_host = str(remote[0])
 
             if remote_host in {"127.0.0.1", "::1", "localhost"} and isinstance(envelope, dict):
+                if envelope.get("action") in {"queue_command", "kill_switch_on", "kill_switch_off"}:
+                    raise SignatureError("Signed authorization required for operator actions.")
                 return envelope
 
             raise
@@ -275,11 +278,14 @@ class WebSocketBridgeServer:
             return {"status": "ok"}
 
         if action == "queue_command":
+            if not payload.get("idempotency_key"):
+                raise ValueError("WebSocket operator commands require an idempotency key.")
             cmd = self.feed_service.enqueue_command(
                 account_id=str(payload.get("account_id", "")),
                 symbol=str(payload.get("symbol", "")),
                 command_type=str(payload.get("command_type", "")),
                 params=dict(payload.get("params", {})),
+                request_key=payload.get("idempotency_key"),
             )
             self.audit_logger.log_command(
                 command_id=str(cmd.get("id", "")),
