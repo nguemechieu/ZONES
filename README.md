@@ -89,7 +89,7 @@ For optional legacy integrations, copy `config.example.ini` to `config.ini` loca
 
 ## Backtesting and signal scoring
 
-The zone-touch backtester provides trade lists, R-multiples, drawdown, PnL and expectancy. Results are simulations, not execution evidence. Review data coverage and broker costs before interpreting results. See [backtesting](app/docs/backtesting.md).
+The existing zone-touch backtester provides trade lists, R-multiples, realized drawdown, gross/net PnL, execution costs and expectancy. It excludes generated/inferred market data and the potentially forming final MT4 candle, supports configurable spread, slippage and commissions, and accounts for gap-stop losses. Results are **snapshot research**, not point-in-time historical validation or execution evidence. Refresh older snapshots and supply measured broker cost assumptions before interpreting results. See [backtesting](app/docs/backtesting.md).
 
 The system page can record feedback and train the existing lightweight feedback-summary model. It also displays the current model status. This does not guarantee predictive accuracy; it is not a validated machine-learning trading strategy.
 
