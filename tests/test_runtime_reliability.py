@@ -2,6 +2,10 @@
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import patch
+
+from src.execution.security import local_command_http_request
 from pathlib import Path
 
 from src.db.repository.learning_repository import LearningRepository
@@ -23,12 +27,13 @@ class RuntimeReliabilityTests(unittest.TestCase):
             signal_service=self.model,
         )
 
-    def enqueue(self, kind="market_buy", params=None, account="123", symbol="EURUSD"):
+    def enqueue(self, kind="market_buy", params=None, account="123", symbol="EURUSD", request_key=None):
         return self.feed.enqueue_command(
             account_id=account,
             symbol=symbol,
             command_type=kind,
             params={"lot": "0.01"} if params is None else params,
+            request_key=request_key,
         )
 
     def test_command_is_claimed_once_and_acknowledgement_updates_history(self):
@@ -71,7 +76,10 @@ class RuntimeReliabilityTests(unittest.TestCase):
             self.feed.record_command_result(
                 command_id=command["id"], status="ok", message="", extras={"account_id": "other"}
             )
-        self.feed.record_command_result(command_id=command["id"], status="rejected", message="broker")
+        with self.assertRaises(ValueError):
+            self.feed.record_command_result(command_id=command["id"], status="rejected", message="broker")
+        self.feed.record_command_result(command_id=command["id"], status="rejected", message="broker",
+                                        extras={"account_id": "123", "symbol": "EURUSD"})
         with self.assertRaises(ValueError):
             self.feed.record_command_result(command_id=command["id"], status="ok", message="")
 
@@ -173,6 +181,73 @@ class RuntimeReliabilityTests(unittest.TestCase):
         self.assertEqual(result["status"], "trained")
         self.assertEqual(result["sample_count"], 1)
         self.assertEqual(self.model.status()["status"], "trained")
+
+    def test_concurrent_duplicate_key_and_restart_never_dispatch_twice(self):
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: self.enqueue(request_key="same-form"), range(8)))
+        self.assertEqual(len({row["id"] for row in results}), 1)
+        command_id = results[0]["id"]
+        with self.assertRaises(ValueError):
+            self.enqueue(params={"lot": ".03"}, request_key="same-form")
+        self.assertIn(command_id, self.feed.fetch_next_command("123", "EURUSD"))
+        self.assertEqual(self.feed.fetch_next_command("123", "EURUSD"), "")
+        restarted = self.restart_feed()
+        repeat = restarted.enqueue_command(account_id="123", symbol="EURUSD", command_type="market_buy",
+                                          params={"lot": "0.01"}, request_key="same-form")
+        self.assertEqual(repeat["id"], command_id)
+        self.assertEqual(repeat["status"], "dispatched")
+        self.assertEqual(restarted.fetch_next_command("123", "EURUSD"), "")
+
+    def test_close_all_is_symbol_scoped_and_modifications_require_explicit_stops(self):
+        with self.assertRaises(ValueError):
+            self.enqueue("close_all", {"filter_symbol": "GBPUSD"})
+        command = self.enqueue("close_all", {})
+        self.assertEqual(command["params"]["filter_symbol"], "EURUSD")
+        self.assertIn("filter_symbol=EURUSD", self.feed.fetch_next_command("123", "EURUSD"))
+        for params in ({"ticket": "1"}, {"ticket": "1", "sl": "1.1"},
+                       {"ticket": "1", "sl": "-1", "tp": "0"}):
+            with self.assertRaises(ValueError):
+                self.enqueue("modify_ticket", params)
+        modify = self.enqueue("modify_ticket", {"ticket": "1", "sl": "0", "tp": "0"})
+        self.feed.kill_switch.activate("operator")
+        with self.assertRaises(PermissionError):
+            self.enqueue("modify_ticket", {"ticket": "1", "sl": "0", "tp": "0"})
+        self.assertEqual(self.feed.fetch_next_command("123", "EURUSD"), "")
+        self.feed.kill_switch.clear()
+        self.assertIn(modify["id"], self.feed.fetch_next_command("123", "EURUSD"))
+
+    def test_activation_serializes_with_claim(self):
+        self.enqueue()
+        entered, release, activated = Event(), Event(), Event()
+        original = self.repository.claim_queued_command
+        def paused(**kwargs):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return original(**kwargs)
+        def activate():
+            self.feed.kill_switch.activate("stop")
+            activated.set()
+        with patch.object(self.repository, "claim_queued_command", side_effect=paused):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                claim = pool.submit(self.feed.fetch_next_command, "123", "EURUSD")
+                self.assertTrue(entered.wait(5))
+                activation = pool.submit(activate)
+                try:
+                    self.assertFalse(activated.wait(.1))
+                finally:
+                    release.set()
+                self.assertTrue(claim.result(timeout=5))
+                activation.result(timeout=5)
+        self.assertTrue(self.feed.kill_switch.is_active())
+
+    def test_queue_display_fifo_and_local_http_origin_guard(self):
+        first, second = self.enqueue(), self.enqueue()
+        self.assertEqual([row["id"] for row in self.feed.command_snapshot("123", "EURUSD")["pending"]],
+                         [first["id"], second["id"]])
+        self.assertTrue(local_command_http_request({"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787"}))
+        self.assertFalse(local_command_http_request({"Host": "127.0.0.1:8787", "Origin": "https://evil.test"}))
+        self.assertFalse(local_command_http_request({"Host": "evil.test"}))
+        self.assertFalse(local_command_http_request({"Host": "localhost:8787", "Sec-Fetch-Site": "cross-site"}))
 
 
 if __name__ == "__main__":
