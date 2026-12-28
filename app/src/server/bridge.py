@@ -53,7 +53,9 @@ class LiveFeedService:
         self.repository = repository
         self.signal_service = signal_service or SignalModelService()
         self._latest: dict[tuple[str, str], dict[str, Any]] = {}
-        self._commands: list[dict[str, Any]] = []
+        # A new runtime must never silently replay earlier unclaimed orders.
+        self._command_session = uuid4().hex
+        self.repository.start_command_session(self._command_session)
         self._command_lock = threading.RLock()
         self.kill_switch = kill_switch or GlobalKillSwitch()
 
@@ -378,37 +380,38 @@ class LiveFeedService:
                 "message": "",
                 "recorded_at": "",
             }
-            self._commands.insert(0, command)
+            self.repository.store_queued_command(command, self._command_session)
             return {**command, "params": dict(params)}
 
     def fetch_next_command(self, account_id: str, symbol: str) -> str:
-        """Claim a command once; an uncertain delivery requires reconciliation."""
-        target_account = account_id or self.config.account_id
+        """Claim a command durably; earlier sessions and uncertain deliveries never replay."""
+        target_account = str(account_id or self.config.account_id)
         target_symbol = (symbol or self.config.symbol).upper()
+
+        def allows(command_type: str) -> bool:
+            try:
+                self.kill_switch.assert_allows(command_type)
+                return True
+            except PermissionError:
+                return False
+
         with self._command_lock:
-            # Oldest pending command first; concurrent polling cannot claim it twice.
-            for command in reversed(self._commands):
-                if command.get("status") != "pending":
-                    continue
-                if str(command.get("account_id", "")) != str(target_account):
-                    continue
-                if str(command.get("symbol", "")).upper() != target_symbol:
-                    continue
-                try:
-                    self.kill_switch.assert_allows(command["type"])
-                except PermissionError:
-                    continue
-                parts = [
-                    f"id={command['id']}",
-                    f"type={command['type']}",
-                    f"symbol={command['symbol']}",
-                ]
-                for key, value in command["params"].items():
-                    parts.append(f"{key}={value}")
-                command["status"] = "dispatched"
-                command["dispatched_at"] = _utc_now()
-                return "|".join(parts)
-        return ""
+            command = self.repository.claim_queued_command(
+                session_id=self._command_session,
+                account_id=target_account,
+                symbol=target_symbol,
+                allows=allows,
+            )
+            if command is None:
+                return ""
+            parts = [
+                f"id={command['id']}",
+                f"type={command['type']}",
+                f"symbol={command['symbol']}",
+            ]
+            for key, value in command["params"].items():
+                parts.append(f"{key}={value}")
+            return "|".join(parts)
 
     def record_command_result(
         self,
@@ -421,40 +424,20 @@ class LiveFeedService:
         status = str(status).strip().lower()
         if status not in {"ok", "error", "rejected", "blocked", "failed", "success"}:
             raise ValueError("Invalid command acknowledgement status.")
-        extras = dict(extras or {})
-        with self._command_lock:
-            command = next((item for item in self._commands if item["id"] == command_id), None)
-            if command is None:
-                raise ValueError("Unknown command ID; reconcile with the terminal.")
-            account = str(extras.get("account_id", ""))
-            symbol = str(extras.get("symbol", "")).upper()
-            if account and account != command["account_id"]:
-                raise ValueError("Acknowledgement account does not match command.")
-            if symbol and symbol != command["symbol"]:
-                raise ValueError("Acknowledgement symbol does not match command.")
-            if command["status"] not in {"pending", "dispatched"}:
-                if command["status"] == status and command["message"] == message:
-                    return dict(command["result"])
-                raise ValueError("Conflicting acknowledgement for completed command.")
-            if command["status"] != "dispatched":
-                raise ValueError("Command was not dispatched.")
-            extras.update(
-                account_id=command["account_id"],
-                symbol=command["symbol"],
-                command_type=command["type"],
-                params=dict(command["params"]),
-            )
-            saved = self.repository.record_command_result(
-                command_id=command_id,
-                status=status,
-                message=message,
-                extras=extras,
-            )
-            command["status"] = status
-            command["message"] = message
-            command["recorded_at"] = saved["recorded_at"]
-            command["result"] = saved
-            return dict(saved)
+        return self.repository.complete_queued_command(
+            command_id=command_id,
+            status=status,
+            message=message,
+            extras=dict(extras or {}),
+        )
+
+    def cancel_unclaimed_command(self, command_id: str, account_id: str, symbol: str) -> dict[str, Any]:
+        """Discard an unclaimed local command without submitting anything to MT4."""
+        return self.repository.cancel_unclaimed_command(
+            command_id=command_id,
+            account_id=str(account_id),
+            symbol=str(symbol).upper(),
+        )
 
     def command_snapshot(
             self,
@@ -464,14 +447,11 @@ class LiveFeedService:
         target_account = account_id or ""
         target_symbol = (symbol or "").upper()
 
-        with self._command_lock:
-            pending = [
-                {**item, "params": dict(item["params"])}
-                for item in self._commands
-                if (not target_account or str(item.get("account_id", "")) == target_account)
-                and (not target_symbol or str(item.get("symbol", "")).upper() == target_symbol)
-                and item.get("status") in {"pending", "dispatched"}
-            ]
+        pending = self.repository.outstanding_commands(
+            account_id=target_account,
+            symbol=target_symbol,
+            limit=50,
+        )
 
         history_rows = self.repository.recent_command_results(limit=200)
         history: list[dict[str, Any]] = []
@@ -481,9 +461,9 @@ class LiveFeedService:
             row_account = str(extras.get("account_id", ""))
             row_symbol = str(extras.get("symbol", "")).upper()
 
-            if target_account and row_account and row_account != target_account:
+            if target_account and row_account != target_account:
                 continue
-            if target_symbol and row_symbol and row_symbol != target_symbol:
+            if target_symbol and row_symbol != target_symbol:
                 continue
 
             history.append(
