@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import math
+import threading
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from src.db.repository.learning_repository import LearningRepository
+from src.execution.kill_switch import GlobalKillSwitch
 from src.execution.system_state import SignalModelService
 from src.server.engine_config import EngineConfig
 
@@ -44,13 +47,15 @@ class LiveFeedService:
         config: EngineConfig,
         repository: LearningRepository,
         signal_service: SignalModelService | None = None,
+        kill_switch: GlobalKillSwitch | None = None,
     ) -> None:
         self.config = config
         self.repository = repository
         self.signal_service = signal_service or SignalModelService()
         self._latest: dict[tuple[str, str], dict[str, Any]] = {}
         self._commands: list[dict[str, Any]] = []
-        self._command_counter = 0
+        self._command_lock = threading.RLock()
+        self.kill_switch = kill_switch or GlobalKillSwitch()
 
     # ============================================================
     # Reports / latest state
@@ -313,83 +318,143 @@ class LiveFeedService:
     # ============================================================
 
     def enqueue_command(
-            self,
-            *,
-            account_id: str,
-            symbol: str,
-            command_type: str,
-            params: dict[str, Any],
+        self,
+        *,
+        account_id: str,
+        symbol: str,
+        command_type: str,
+        params: dict[str, Any],
     ) -> dict[str, Any]:
         command_type = str(command_type or "").strip()
-        if not command_type:
-            raise ValueError("Command type is required.")
+        order_types = {"market_buy", "market_sell", "buy_limit", "sell_limit", "buy_stop", "sell_stop"}
+        pending_types = {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}
+        ticket_types = {"modify_ticket", "close_ticket", "delete_ticket"}
+        if command_type not in order_types | ticket_types | {"close_all", "alert"}:
+            raise ValueError("Unsupported command type.")
+        params = dict(params or {})
+        target_account = str(account_id or self.config.account_id)
+        target_symbol = str(symbol or self.config.symbol).upper()
+        if not target_account or not target_symbol:
+            raise ValueError("Account and symbol are required.")
+        # MT4 parses a delimiter-separated wire format. Never allow injected fields.
+        if any(character in target_symbol for character in "|=\r\n"):
+            raise ValueError("Invalid command symbol.")
+        allowed_keys = {"lot", "price", "sl", "tp", "ticket", "filter_symbol", "comment", "message"}
+        if any(
+            key not in allowed_keys
+            or any(character in str(value) for character in "|\r\n")
+            for key, value in params.items()
+        ):
+            raise ValueError("Invalid command parameter.")
 
-        self._command_counter += 1
-        command = {
-            "id": f"cmd-{self._command_counter}",
-            "created_at": _utc_now(),
-            "account_id": account_id or self.config.account_id,
-            "symbol": (symbol or self.config.symbol).upper(),
-            "type": command_type,
-            "status": "pending",
-            "params": dict(params or {}),
-            "message": "",
-            "recorded_at": "",
-        }
-        self._commands.insert(0, command)
-        return command
+        def positive(name: str) -> None:
+            value = _number(params.get(name))
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and greater than zero.")
+
+        if command_type in order_types:
+            positive("lot")
+        if command_type in pending_types:
+            positive("price")
+        if command_type in ticket_types:
+            positive("ticket")
+            if not _number(params["ticket"]).is_integer():
+                raise ValueError("Ticket must be an integer.")
+        if command_type == "alert" and not str(params.get("message", "")).strip():
+            raise ValueError("Message is required for alerts.")
+        for key in ("lot", "price", "sl", "tp"):
+            if key in params and not math.isfinite(_number(params[key], float("nan"))):
+                raise ValueError(f"{key} must be finite.")
+        with self._command_lock:
+            self.kill_switch.assert_allows(command_type)
+            command = {
+                "id": f"cmd-{uuid4().hex}",
+                "created_at": _utc_now(),
+                "account_id": target_account,
+                "symbol": target_symbol,
+                "type": command_type,
+                "status": "pending",
+                "params": params,
+                "message": "",
+                "recorded_at": "",
+            }
+            self._commands.insert(0, command)
+            return {**command, "params": dict(params)}
 
     def fetch_next_command(self, account_id: str, symbol: str) -> str:
-        """
-        Returns the next pending command in pipe-wire format expected by the MT4 bridge.
-        """
+        """Claim a command once; an uncertain delivery requires reconciliation."""
         target_account = account_id or self.config.account_id
         target_symbol = (symbol or self.config.symbol).upper()
-
-        for command in self._commands:
-            if command.get("status") != "pending":
-                continue
-            if str(command.get("account_id", "")) != str(target_account):
-                continue
-            if str(command.get("symbol", "")).upper() != target_symbol:
-                continue
-
-            params = dict(command.get("params", {}))
-            parts = [
-                f"id={command['id']}",
-                f"type={command['type']}",
-                f"symbol={command['symbol']}",
-            ]
-            for key, value in params.items():
-                parts.append(f"{key}={value}")
-            return "|".join(parts)
-
+        with self._command_lock:
+            # Oldest pending command first; concurrent polling cannot claim it twice.
+            for command in reversed(self._commands):
+                if command.get("status") != "pending":
+                    continue
+                if str(command.get("account_id", "")) != str(target_account):
+                    continue
+                if str(command.get("symbol", "")).upper() != target_symbol:
+                    continue
+                try:
+                    self.kill_switch.assert_allows(command["type"])
+                except PermissionError:
+                    continue
+                parts = [
+                    f"id={command['id']}",
+                    f"type={command['type']}",
+                    f"symbol={command['symbol']}",
+                ]
+                for key, value in command["params"].items():
+                    parts.append(f"{key}={value}")
+                command["status"] = "dispatched"
+                command["dispatched_at"] = _utc_now()
+                return "|".join(parts)
         return ""
 
     def record_command_result(
-            self,
-            *,
-            command_id: str,
-            status: str,
-            message: str,
-            extras: dict[str, Any] | None = None,
+        self,
+        *,
+        command_id: str,
+        status: str,
+        message: str,
+        extras: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        status = str(status).strip().lower()
+        if status not in {"ok", "error", "rejected", "blocked", "failed", "success"}:
+            raise ValueError("Invalid command acknowledgement status.")
         extras = dict(extras or {})
-        saved = self.repository.record_command_result(
-            command_id=command_id,
-            status=status,
-            message=message,
-            extras=extras,
-        )
-
-        for command in self._commands:
-            if command.get("id") == command_id:
-                command["status"] = status
-                command["message"] = message
-                command["recorded_at"] = saved["recorded_at"]
-                break
-
-        return saved
+        with self._command_lock:
+            command = next((item for item in self._commands if item["id"] == command_id), None)
+            if command is None:
+                raise ValueError("Unknown command ID; reconcile with the terminal.")
+            account = str(extras.get("account_id", ""))
+            symbol = str(extras.get("symbol", "")).upper()
+            if account and account != command["account_id"]:
+                raise ValueError("Acknowledgement account does not match command.")
+            if symbol and symbol != command["symbol"]:
+                raise ValueError("Acknowledgement symbol does not match command.")
+            if command["status"] not in {"pending", "dispatched"}:
+                if command["status"] == status and command["message"] == message:
+                    return dict(command["result"])
+                raise ValueError("Conflicting acknowledgement for completed command.")
+            if command["status"] != "dispatched":
+                raise ValueError("Command was not dispatched.")
+            extras.update(
+                account_id=command["account_id"],
+                symbol=command["symbol"],
+                command_type=command["type"],
+                params=dict(command["params"]),
+            )
+            saved = self.repository.record_command_result(
+                command_id=command_id,
+                status=status,
+                message=message,
+                extras=extras,
+            )
+            command["status"] = status
+            command["message"] = message
+            command["recorded_at"] = saved["recorded_at"]
+            command["result"] = saved
+            return dict(saved)
 
     def command_snapshot(
             self,
@@ -399,13 +464,14 @@ class LiveFeedService:
         target_account = account_id or ""
         target_symbol = (symbol or "").upper()
 
-        pending = [
-            item
-            for item in self._commands
-            if (not target_account or str(item.get("account_id", "")) == target_account)
-               and (not target_symbol or str(item.get("symbol", "")).upper() == target_symbol)
-               and item.get("status") == "pending"
-        ]
+        with self._command_lock:
+            pending = [
+                {**item, "params": dict(item["params"])}
+                for item in self._commands
+                if (not target_account or str(item.get("account_id", "")) == target_account)
+                and (not target_symbol or str(item.get("symbol", "")).upper() == target_symbol)
+                and item.get("status") in {"pending", "dispatched"}
+            ]
 
         history_rows = self.repository.recent_command_results(limit=200)
         history: list[dict[str, Any]] = []
