@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 
 from src.db.repository.learning_repository import LearningRepository
 from src.execution.audit import AuditLogger
@@ -57,6 +57,23 @@ class WebSocketCommandTests(unittest.TestCase):
                 self.bridge._extract_payload(signed, local)
             with self.assertRaises(SignatureError):
                 self.bridge._extract_payload(plain, remote)
+
+    def test_unsigned_operator_actions_are_rejected_but_signed_actions_work(self):
+        local = SimpleNamespace(remote_address=("127.0.0.1", 10000))
+        with patch.dict(os.environ, {"ZONES_HMAC_SECRET": "test-only-secret"}):
+            for action in ("queue_command", "kill_switch_on", "kill_switch_off"):
+                plain = {"action": action}
+                with self.assertRaises(SignatureError):
+                    self.bridge._extract_payload(plain, local)
+                self.assertEqual(self.bridge._extract_payload(sign_payload(plain), local), plain)
+            self.assertEqual(self.bridge._extract_payload({"action": "fetch_command"}, local),
+                             {"action": "fetch_command"})
+
+    def test_websocket_listener_rejects_browser_origins(self):
+        import asyncio
+        with patch("src.server.websocket_bridge.websockets.serve", new_callable=AsyncMock) as serve:
+            asyncio.run(self.bridge.start())
+            self.assertEqual(serve.call_args.kwargs["origins"], [None])
 
 
 if __name__ == "__main__":
