@@ -141,8 +141,8 @@ class LiveFeedService:
         account_id = str(report["account"]["account_id"])
         symbol = str(report["symbol"]).upper()
 
-        self._latest[(account_id, symbol)] = report
         self.repository.save_report(report)
+        self._latest[(account_id, symbol)] = report
 
         return {
             "status": "ok",
@@ -602,8 +602,11 @@ class LiveFeedService:
             if not invalid_reason and normalized_keys.count(norm_key) == 1:
                 observed_timeframes.append(norm_key)
         # Only mark zones observed if the actual payload provides usable ranges.
+        # Distinguish an explicit empty observation from absent/invalid zone data.
+        # Keep the existing display fallback separate from historical evidence.
+        supplied_zones = raw.get("zones") if "zones" in raw else raw.get("supply_demand_zones")
         raw_zones = raw.get("zones") or raw.get("supply_demand_zones") or []
-        observed_zones = bool(raw_zones) and isinstance(raw_zones, list) and all(
+        observed_zones = bool(supplied_zones) and isinstance(supplied_zones, list) and all(
             isinstance(zone, dict)
             and str(zone.get("kind") or zone.get("type") or "").lower()
             in {"demand", "supply", "support", "resistance"}
@@ -612,8 +615,19 @@ class LiveFeedService:
             and _number(zone.get("lower") or zone.get("low")) > 0
             and _number(zone.get("upper") or zone.get("high")) > 0
             and _number(zone.get("upper") or zone.get("high")) != _number(zone.get("lower") or zone.get("low"))
-            for zone in raw_zones
+            for zone in supplied_zones
         )
+        source = str(raw.get("source") or "live")
+        zone_snapshot_status = (
+            "observed" if observed_zones else
+            "empty" if isinstance(supplied_zones, list) and not supplied_zones else
+            "unavailable"
+        )
+        if source.strip().lower() in {"waiting", "demo", "synthetic"} or (
+            isinstance(raw.get("bridge"), dict) and raw["bridge"].get("transport") == "waiting"
+        ):
+            zone_snapshot_status = "unavailable"
+            observed_zones = False
         candles = self._normalize_candles(raw_chart_data)
         if not candles:
             candles = self._demo_candles(1.085)
@@ -640,12 +654,13 @@ class LiveFeedService:
             "positions": positions,
             "metadata": {
                 "ingest": {
-                    "source": str(raw.get("source") or "live"),
+                    "source": source,
                     "message": "Live payload accepted.",
                 },
                 "backtest": {
                     "observed_timeframes": sorted(set(observed_timeframes)),
                     "observed_zones": observed_zones,
+                    "zone_snapshot_status": zone_snapshot_status,
                     "exclude_last_candle": True,
                 },
                 "custom_inputs": dict(
