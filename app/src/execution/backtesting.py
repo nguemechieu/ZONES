@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from bisect import bisect_left
-from typing import Any
+from typing import Any, Callable
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -48,6 +48,28 @@ def _timestamp(value: Any) -> datetime | None:
     # MT4's unzoned timestamps are broker wall times, compared consistently
     # with the other timestamps in that same feed, not asserted to be UTC.
     return parsed.astimezone(timezone.utc).replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+_INTRADAY_MINUTES = {"1M": 1, "5M": 5, "15M": 15, "30M": 30, "1H": 60, "4H": 240}
+
+
+def _replay_instant(value: Any, offset_minutes: int | None) -> datetime | None:
+    """Explicit timezone wins; unzoned MT4 wall time needs an operator-supplied offset."""
+    if not value:
+        return None
+    text = str(value).strip()
+    try:
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            parsed = datetime.strptime(text, "%Y.%m.%d %H:%M:%S")
+        if parsed.tzinfo is None:
+            if offset_minutes is None:
+                return None
+            parsed = parsed.replace(tzinfo=timezone(timedelta(minutes=offset_minutes)))
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
 
 
 def validate_candle_series(raw: Any) -> tuple[list[dict[str, Any]], str]:
@@ -228,6 +250,10 @@ def build_backtest_analysis(
         spread: float = 0.0,
         slippage: float = 0.0,
         commission_bps: float = 0.0,
+        replay_lookup: Callable[[list[str]], list[dict[str, Any] | None]] | None = None,
+        zone_timeframe: str | None = None,
+        broker_utc_offset_minutes: int | None = None,
+        max_zone_age_seconds: int = 600,
 ) -> dict[str, Any]:
     """Run a deterministic zone-touch backtest against the current candle payload."""
     timeframe = _text(timeframe, "5M").upper()
@@ -244,6 +270,8 @@ def build_backtest_analysis(
     commission_bps = min(max(_number(commission_bps), 0.0), 10000.0)
     commission_rate = commission_bps / 10000.0
 
+    replay = replay_lookup is not None
+    zone_timeframe = _text(zone_timeframe, timeframe).upper()
     candles, data_error = _normalize_candles(payload, timeframe)
     metadata = payload.get("metadata", {}) or {}
     ingest = metadata.get("ingest", {}) or {}
@@ -254,24 +282,99 @@ def build_backtest_analysis(
     elif ingest:
         if timeframe not in provenance.get("observed_timeframes", []):
             data_error = "This timeframe lacks verified input candles; refresh the MT4 snapshot."
-        elif not provenance.get("observed_zones"):
+        elif not replay and not provenance.get("observed_zones"):
             data_error = "This snapshot lacks observed zones; generated placeholders are excluded."
         elif provenance.get("exclude_last_candle"):
             candles = candles[:-1]
+    if replay and not data_error:
+        if not ingest or timeframe not in provenance.get("observed_timeframes", []) or not provenance.get("exclude_last_candle"):
+            data_error = "Replay requires provenance-verified MT4 candle input."
+        elif (timeframe not in _INTRADAY_MINUTES or zone_timeframe not in _INTRADAY_MINUTES
+              or _INTRADAY_MINUTES[zone_timeframe] < _INTRADAY_MINUTES[timeframe]):
+            data_error = "Replay requires supported intraday entry and equal-or-higher zone timeframes."
+        elif broker_utc_offset_minutes is not None and (
+            not isinstance(broker_utc_offset_minutes, int) or not -840 <= broker_utc_offset_minutes <= 840
+        ):
+            data_error = "Broker UTC offset must be an integer between -840 and 840 minutes."
+        elif not isinstance(max_zone_age_seconds, int) or not 1 <= max_zone_age_seconds <= 86400:
+            data_error = "Zone observation freshness must be between 1 and 86400 seconds."
+        elif len(candles) > 1001:
+            data_error = "Replay supports at most 1001 closed candles per request."
     if len(candles) < 2 and not data_error:
         data_error = "At least two closed candles are required."
     if data_error:
         candles = []
 
-    zones = _normalize_zones(
-        payload,
-        timeframe,
-        family=_text(zone_family, "all"),
-        kind=_text(zone_kind, "all"),
-        min_strength=min_strength,
-        candles=candles,
-        require_origin_time=bool(ingest),
-    )
+    schedule: dict[int, list[dict[str, Any]]] = {}
+    coverage = {"signal_bars": 0, "covered": 0, "missing": 0, "stale": 0, "unavailable": 0,
+                "missing_zone_timeframe": 0, "empty": 0, "eligible_zone_bars": 0}
+    replay_zone_ids: set[str] = set()
+    zones: list[dict[str, Any]] = []
+    if replay and candles:
+        instants = [_replay_instant(candle["timestamp"], broker_utc_offset_minutes) for candle in candles]
+        if any(instant is None for instant in instants):
+            data_error = "MT4 wall-clock timestamps require a known broker UTC offset; no offset is guessed."
+        elif any((later - earlier).total_seconds() != _INTRADAY_MINUTES[timeframe] * 60
+                 for earlier, later in zip(instants, instants[1:])):
+            data_error = "Replay requires a contiguous candle series; missing bars or session gaps are not reconstructed."
+        else:
+            for candle, instant in zip(candles, instants):
+                candle["parsed_time"] = instant.replace(tzinfo=None)
+            cutoffs = [instant.isoformat(timespec="microseconds") for instant in instants[:-1]]
+            records = replay_lookup(cutoffs)
+            if len(records) != len(cutoffs):
+                data_error = "Historical lookup returned incomplete coverage metadata."
+            else:
+                coverage["signal_bars"] = len(cutoffs)
+                for idx, (instant, record) in enumerate(zip(instants[:-1], records)):
+                    if not record:
+                        coverage["missing"] += 1
+                        continue
+                    observed = _replay_instant(record.get("observed_at"), None)
+                    if observed is None or observed >= instant:
+                        coverage["unavailable"] += 1
+                        continue
+                    if (instant - observed).total_seconds() > max_zone_age_seconds:
+                        coverage["stale"] += 1
+                        continue
+                    if record.get("status") not in {"observed", "empty"}:
+                        coverage["unavailable"] += 1
+                        continue
+                    if zone_timeframe not in record.get("observed_timeframes", []):
+                        coverage["missing_zone_timeframe"] += 1
+                        continue
+                    coverage["covered"] += 1
+                    if record["status"] == "empty":
+                        coverage["empty"] += 1
+                        continue
+                    # Only zones already received before signal-bar open may be touched.
+                    raw = []
+                    for zone in record.get("zones", []):
+                        origin = _replay_instant(zone.get("origin_time"), broker_utc_offset_minutes)
+                        if origin is None or origin > instant or not zone.get("timeframe"):
+                            continue
+                        raw.append({**zone, "origin_time": origin.isoformat()})
+                    eligible = _normalize_zones(
+                        {"zones": raw}, zone_timeframe,
+                        family=_text(zone_family, "all"), kind=_text(zone_kind, "all"),
+                        min_strength=min_strength, candles=candles, require_origin_time=True,
+                    )
+                    if eligible:
+                        coverage["eligible_zone_bars"] += 1
+                    for zone in eligible:
+                        zone["observation_id"] = record.get("report_id")
+                        zone["observed_at"] = record["observed_at"]
+                        replay_zone_ids.add(zone["id"])
+                    schedule[idx] = eligible
+        if data_error:
+            candles = []
+        elif not coverage["covered"]:
+            data_error = "No fresh, previously observed zone data covers the requested signal bars."
+    elif not replay:
+        zones = _normalize_zones(
+            payload, timeframe, family=_text(zone_family, "all"), kind=_text(zone_kind, "all"),
+            min_strength=min_strength, candles=candles, require_origin_time=bool(ingest),
+        )
 
     equity = initial_balance
     peak_equity = initial_balance
@@ -293,7 +396,7 @@ def build_backtest_analysis(
 
     while equity > 0 and index < len(candles) - 1 and len(trades) < max_trades:
         signal_candle = candles[index]
-        zone = _choose_zone(signal_candle, zones, index)
+        zone = _choose_zone(signal_candle, schedule.get(index, []) if replay else zones, index)
         if zone is None:
             index += 1
             continue
@@ -394,6 +497,11 @@ def build_backtest_analysis(
             "planned_risk": _round(risk_amount, 2),
             "equity": _round(equity, 2),
         }
+        if replay:
+            trade.update({"zone_timeframe": zone["timeframe"], "zone_id": zone["id"],
+                          "zone_observation_id": zone["observation_id"], "zone_observed_at": zone["observed_at"],
+                          "signal_open_utc": signal_candle["parsed_time"].replace(tzinfo=timezone.utc).isoformat(),
+                          "entry_open_utc": entry_candle["parsed_time"].replace(tzinfo=timezone.utc).isoformat()})
         trades.append(trade)
         equity_curve.append(
             {
@@ -438,12 +546,20 @@ def build_backtest_analysis(
         "average_trade": _round(net_pnl / len(trades), 2) if trades else 0.0,
     }
 
+    result_status = "ok" if candles and (coverage["covered"] if replay else zones) and not data_error else "insufficient_data"
+    if replay and result_status == "ok" and coverage["covered"] < coverage["signal_bars"]:
+        result_status = "partial_coverage"
+    if replay:
+        coverage["covered_pct"] = _round(100 * coverage["covered"] / coverage["signal_bars"], 2) if coverage["signal_bars"] else 0.0
+
     return {
-        "status": "ok" if candles and zones else "insufficient_data",
+        "status": result_status,
         "data_quality": {
-            "mode": "snapshot_research",
+            "mode": "receipt_ordered_replay" if replay else "snapshot_research",
             "point_in_time_verified": False,
-            "reason": data_error or ("No eligible observed zones." if not zones else ""),
+            "reason": data_error or ("No eligible observed zones." if not (replay_zone_ids if replay else zones) else ""),
+            **({"coverage": coverage, "clock_verified": False,
+                "zone_selection": "strictly_before_signal_open"} if replay else {}),
             "source": source or "supplied_fixture_or_unverified",
         },
         "strategy": "zone_touch_next_open",
@@ -454,11 +570,14 @@ def build_backtest_analysis(
             "Commission is charged per side in basis points of normalized quote notional.",
             "Ordinary stop risk includes estimated costs; opening gaps may exceed planned risk.",
             "Drawdown uses closed-trade equity, not intrabar mark-to-market equity.",
-            "Latest snapshot zone strength and status may contain future information; not point-in-time validated.",
+            ("Zone status/strength uses strictly prior local receipt observations; broker clock offset and historical candle revisions are not independently verified." if replay else
+             "Latest snapshot zone strength and status may contain future information; not point-in-time validated."),
             "Historical swaps, actual contract sizes, currency conversion, margin and partial fills are not modeled.",
         ],
         "parameters": {
             "timeframe": timeframe,
+            **({"zone_timeframe": zone_timeframe, "broker_utc_offset_minutes": broker_utc_offset_minutes,
+                "max_zone_age_seconds": max_zone_age_seconds} if replay else {}),
             "initial_balance": _round(initial_balance, 2),
             "risk_per_trade_pct": _round(risk_per_trade_pct, 3),
             "risk_reward": _round(risk_reward, 3),
@@ -474,7 +593,7 @@ def build_backtest_analysis(
         },
         "data": {
             "candles": len(candles),
-            "eligible_zones": len(zones),
+            "eligible_zones": len(replay_zone_ids) if replay else len(zones),
         },
         "summary": summary,
         "equity_curve": equity_curve,
