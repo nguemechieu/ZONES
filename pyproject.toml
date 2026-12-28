@@ -115,15 +115,16 @@ ignore_missing_imports = true
 # ============================================================
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["app*"]
+where = ["app"]
+include = ["src*"]
 
 [tool.setuptools]
 include-package-data = true
+package-dir = {"" = "app"}
 py-modules = ["ZONES"]
 
 [tool.setuptools.dynamic]
-version = { attr = "app.src.version.__version__" }
+version = { attr = "src.version.__version__" }
 
 [tool.setuptools.package-data]
 src = ["assets/*.png", "assets/*.ico"]
@@ -134,6 +135,6 @@ src = ["assets/*.png", "assets/*.ico"]
 # ============================================================
 
 [project.urls]
-Homepage = "https://localhost:8787"
+Homepage = "https://github.com/nguemechieu/ZONES"
 Repository = "https://github.com/nguemechieu/ZONES"
-Documentation = "https://github.com/nguemechieu/ZONES/docs"
+Documentation = "https://github.com/nguemechieu/ZONES/tree/master/app/docs"
