@@ -200,9 +200,7 @@ class NamedPipeBridgeServer:
                 account_id = str(payload.get("account_id", ""))
                 symbol = str(payload.get("symbol", ""))
                 COMMANDS_TOTAL.labels(action, "ok").inc()
-                result = self.feed_service.command_snapshot(
-                    account_id, symbol)
-                return result if isinstance(result, str) else json.dumps(result)
+                return self.feed_service.fetch_next_command(account_id, symbol)
 
             if action == "fetch_chart_snapshot":
                 account_id = str(payload.get("account_id", ""))
