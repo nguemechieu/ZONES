@@ -404,7 +404,10 @@ class LiveFeedService:
     def fetch_next_command(self, account_id: str, symbol: str) -> str:
         """Claim a command durably; earlier sessions and uncertain deliveries never replay."""
         target_account = str(account_id or self.config.account_id)
-        target_symbol = (symbol or self.config.symbol).upper()
+        broker_symbol = str(symbol or self.config.symbol)
+        if not broker_symbol or any(character in broker_symbol for character in "|=\r\n"):
+            raise ValueError("Invalid broker symbol.")
+        target_symbol = broker_symbol.upper()
 
         def allows(command_type: str) -> bool:
             try:
@@ -425,9 +428,11 @@ class LiveFeedService:
             parts = [
                 f"id={command['id']}",
                 f"type={command['type']}",
-                f"symbol={command['symbol']}",
+                f"symbol={broker_symbol}",
             ]
             for key, value in command["params"].items():
+                if command["type"] == "close_all" and key == "filter_symbol":
+                    value = broker_symbol
                 parts.append(f"{key}={value}")
             return "|".join(parts)
 
@@ -489,11 +494,12 @@ class LiveFeedService:
                     "symbol": row_symbol,
                     "type": extras.get("command_type", ""),
                     "params": extras.get("params", {}),
+                    "acknowledgement_scope": extras.get("acknowledgement_scope", ""),
                 }
             )
 
         return {
-            "pending": pending[:50],
+            "pending": pending,
             "history": history[:50],
         }
 
