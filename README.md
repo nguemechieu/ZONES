@@ -53,11 +53,13 @@ Commands are validated centrally before being queued, then claimed once by a mat
 
 `pending → dispatched → ok / rejected / error`
 
+`pending (earlier session) → review_required → cancelled (operator discard)`
+
 The queue processes oldest eligible commands first. MT4 acknowledgements update command history. Repeated identical acknowledgements do not create another history row. A dispatched command without an acknowledgement is **uncertain**: inspect MT4 order/history before attempting a replacement. It is intentionally not retried automatically to avoid duplicate trades.
 
 The shared Python kill switch prevents risk-increasing commands from being queued or fetched while active. It cannot recall a previously dispatched order and does not replace broker-side controls or MT4's own trading permissions.
 
-The pending and dispatched queue is still in memory. Completed results are persisted in SQLite. Before restarting ZONES, review any outstanding commands and reconcile uncertain trades in MT4. Use a demo account for integration validation; this change does not certify live execution or profitability.
+The queue and completed results are persisted in SQLite. A new launcher session fences earlier dispatchers using the same database. Unclaimed commands from a previous session appear as `review_required` and are never automatically dispatched. Previously dispatched commands remain outstanding until a matching MT4 acknowledgement is recorded. Use **Discard** to remove only unclaimed commands from the local queue; it never sends a broker cancel or closes a position. Before submitting a replacement for an uncertain dispatch, reconcile MT4 orders/history. Use a demo account for integration validation; this change does not certify live execution or profitability.
 
 ## MT4 setup
 
