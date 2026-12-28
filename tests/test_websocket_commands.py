@@ -40,6 +40,8 @@ class WebSocketCommandTests(unittest.TestCase):
             {"action": "command_ack", "id": command["id"], "account_id": "123", "status": "ok", "message": "done"}
         )
         self.assertEqual(ack["status"], "ok")
+        self.assertEqual(ack["command_id"], command["id"])
+        self.assertEqual(ack["result_status"], "ok")
         self.assertEqual(self.feed.command_snapshot("123", "EURUSD")["pending"], [])
         self.assertEqual(self.feed.command_snapshot("123", "EURUSD")["history"][0]["id"], command["id"])
 
@@ -84,6 +86,28 @@ class WebSocketCommandTests(unittest.TestCase):
             with self.assertRaises(SignatureError):
                 self.bridge._extract_payload(envelope, local)
             self.assertTrue(self.feed.kill_switch.is_active())
+
+    def test_correlated_ack_recovery_after_lost_reply_and_restart(self):
+        command = self.feed.enqueue_command(account_id="123", symbol="EURUSD", command_type="alert",
+                                            params={"message": "test"})
+        self.feed.fetch_next_command("123", "EURUSD")
+        payload = {"action": "command_ack", "id": command["id"], "account_id": "123",
+                   "symbol": "EURUSD", "status": "ok", "message": "done"}
+        wrong = self.bridge.process_payload({**payload, "symbol": "GBPUSD"})
+        self.assertEqual(wrong["code"], "ack_reconciliation_required")
+        self.assertEqual(wrong["command_id"], command["id"])
+        self.assertEqual(self.feed.command_snapshot("123", "EURUSD")["pending"][0]["status"], "dispatched")
+        # Server commits the result, but the terminal never receives the first reply.
+        first = self.bridge.process_payload(payload)
+        restarted = LiveFeedService(self.feed.config, LearningRepository(str(self.feed.repository.db_path)))
+        self.bridge.feed_service = restarted
+        second = self.bridge.process_payload(payload)
+        self.assertEqual(first, second)
+        self.assertEqual(second["command_id"], command["id"])
+        self.assertEqual(restarted.fetch_next_command("123", "EURUSD"), "")
+        self.assertEqual(len(restarted.command_snapshot("123", "EURUSD")["history"]), 1)
+        conflict = self.bridge.process_payload({**payload, "message": "different"})
+        self.assertEqual(conflict["code"], "ack_reconciliation_required")
 
 
 if __name__ == "__main__":
