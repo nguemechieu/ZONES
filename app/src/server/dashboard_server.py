@@ -1078,15 +1078,40 @@ def _chart_page_html(
 
     pending = command_snapshot.get("pending", [])
     pending_count = len(pending) if isinstance(pending, list) else 0
-    pending_rows = "".join(
-        "<tr>"
-        f"<td>{escape(str(item.get('type', '-')))}</td>"
-        f"<td>{escape(str(item.get('symbol', '-')))}</td>"
-        f"<td>{escape(str(item.get('status', '-')))}</td>"
-        f"<td>{escape(str(item.get('created_at', '-')))}</td>"
-        "</tr>"
-        for item in pending
-    ) or "<tr><td colspan='4'>No pending commands</td></tr>"
+    def outstanding_row(item: dict[str, Any]) -> str:
+        command_id = str(item.get("id", ""))
+        status = str(item.get("status", "-"))
+        action = ""
+        if status in {"pending", "review_required"} and command_id:
+            fields = {
+                "command_id": command_id,
+                "account_id": str(item.get("account_id", "")),
+                "symbol": str(item.get("symbol", "")),
+                "timeframe": selected_timeframe,
+                "tv_symbol": resolved_tv_symbol,
+            }
+            hidden = "".join(
+                f"<input type='hidden' name='{escape(key, quote=True)}' "
+                f"value='{escape(value, quote=True)}'>"
+                for key, value in fields.items()
+            )
+            action = (
+                "<form method='post' action='/api/commands/cancel'>"
+                + hidden + "<button type='submit'>Discard</button></form>"
+            )
+        return (
+            "<tr>"
+            f"<td>{escape(str(item.get('type', '-')))}"
+            f"<div class='muted' title='{escape(command_id, quote=True)}'>"
+            f"{escape(command_id[:16])}</div></td>"
+            f"<td>{escape(str(item.get('symbol', '-')))}</td>"
+            f"<td>{escape(status)}</td>"
+            f"<td>{escape(str(item.get('created_at', '-')))}</td>"
+            f"<td>{action}</td></tr>"
+        )
+
+    pending_rows = "".join(outstanding_row(item) for item in pending)
+    pending_rows = pending_rows or "<tr><td colspan='5'>No outstanding commands</td></tr>"
 
     history = command_snapshot.get("history", [])
     history_rows = "".join(
@@ -1159,7 +1184,7 @@ def _chart_page_html(
             <strong>{escape(resolved_tv_symbol)}</strong>
           </div>
           <div class="summary-stat">
-            <span class="muted">Pending commands</span>
+            <span class="muted">Outstanding commands</span>
             <strong>{pending_count}</strong>
           </div>
           <div class="summary-stat">
@@ -1255,9 +1280,10 @@ def _chart_page_html(
       </div>
 
       <div class="card">
-        <h2 style="margin-top:0;">Pending Commands</h2>
+        <h2 style="margin-top:0;">Outstanding Commands</h2>
+        <div class="muted">Review required: previous session, never replayed. Dispatched: awaiting MT4 acknowledgement; reconcile in the terminal before resubmitting.</div>
         <table>
-          <thead><tr><th>Type</th><th>Symbol</th><th>Status</th><th>Created</th></tr></thead>
+          <thead><tr><th>Type / ID</th><th>Symbol</th><th>Status</th><th>Created</th><th>Action</th></tr></thead>
           <tbody>{pending_rows}</tbody>
         </table>
       </div>
@@ -2427,7 +2453,7 @@ class DashboardServer:
                         self._redirect(f"/system?error={urlencode({'e': str(exc)})[2:]}")
                     return
 
-                if parsed.path == "/api/commands":
+                if parsed.path in {"/api/commands", "/api/commands/cancel"}:
                     account_id = str(form.get("account_id", [""])[0])
                     symbol = str(form.get("symbol", [""])[0]).upper()
                     timeframe = str(form.get("timeframe", ["5M"])[0])
@@ -2445,6 +2471,12 @@ class DashboardServer:
                         )
 
                     try:
+                        if parsed.path == "/api/commands/cancel":
+                            server.feed_service.cancel_unclaimed_command(
+                                str(form.get("command_id", [""])[0]), account_id, symbol
+                            )
+                            self._redirect(command_redirect("message", "Unclaimed command discarded locally"))
+                            return
                         command_type = str(form.get("command_type", ["alert"])[0])
 
                         params: dict[str, Any] = {}
