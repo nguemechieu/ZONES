@@ -12,11 +12,13 @@ It lets the user configure database credentials, Telegram notifications, and the
 
 Use the database section to enter:
 
-- Database URL or host, for example `sqlite:///C:/ProgramData/ZONES/data/zones.db` or `postgresql://host:5432/zones`
+- Database URL, for example `sqlite:///C:/ProgramData/ZONES/data/zones.db` (active backend is SQLite only)
 - Database username
 - Database password
 
-ZONES stores the effective URL in runtime settings and masks secrets in the status view. If a password field is left blank on save, the existing stored password is kept.
+Legacy remote database controls are not proof of PostgreSQL or MySQL support. Do not enter production database credentials. ZONES stores the effective URL in runtime settings and masks secrets in the status view. If a password field is left blank on save, the existing stored password is kept.
+
+Protect local runtime configuration using OS permissions; masking in the UI is not encryption. See [deployment guidance](DEPLOYMENT.md).
 
 ## Telegram Settings
 
