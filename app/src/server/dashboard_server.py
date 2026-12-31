@@ -240,13 +240,15 @@ def _render_value(value: object, *, level: int = 0) -> str:
     return f"<div class='scalar'>{escape(str(value))}</div>"
 
 
-def _route_navigation(current_path: str) -> str:
+def _route_navigation(current_path: str, account_id: str = "", symbol: str = "") -> str:
     routes = [
-        ("/", "Dashboard"),
-        ("/chart", "Chart"),
-        ("/backtest", "Backtest"),
+        ("/", "Overview"),
+        ("/chart", "Trading terminal"),
+        ("/backtest", "Research"),
         ("/portfolio", "Portfolio"),
         ("/system", "System"),
+    ]
+    diagnostics = [
         ("/api/analysis", "Analysis"),
         ("/api/reports", "Reports"),
         ("/api/symbols", "Symbols"),
@@ -254,10 +256,41 @@ def _route_navigation(current_path: str) -> str:
         ("/api/health", "Health"),
         ("/api/schema", "Schema"),
     ]
-    return "".join(
-        f"<a class='nav-link{' active' if current_path == path else ''}' href='{path}'>{label}</a>"
-        for path, label in routes
+    scope = urlencode({key: value for key, value in (
+        ("account_id", account_id), ("symbol", symbol)
+    ) if value})
+
+    def link(path: str, label: str) -> str:
+        href = path + ("?" + scope if scope and path not in {"/api/health", "/api/schema"} else "")
+        active = current_path == path
+        current = ' aria-current="page"' if active else ""
+        return (
+            f"<a class='nav-link{' active' if active else ''}' "
+            f"href='{escape(href, quote=True)}'{current}>"
+            f"{escape(label)}</a>"
+        )
+
+    return (
+        "<a class='nav-brand' href='" + escape("/" + ("?" + scope if scope else ""), quote=True)
+        + "'><img src='/assets/Zones.png' alt=''>ZONES</a>"
+        + "<div class='nav-primary'>" + "".join(link(*route) for route in routes) + "</div>"
+        + "<details class='nav-tools'><summary>Diagnostics</summary><div class='nav-tools-menu'>"
+        + "".join(link(*route) for route in diagnostics) + "</div></details>"
     )
+
+
+def _snapshot_evidence(payload: dict[str, Any]) -> tuple[str, set[str], bool]:
+    """Report provenance, not connectivity or permission to execute."""
+    metadata = payload.get("metadata") or {}
+    ingest = metadata.get("ingest") or {}
+    evidence = metadata.get("backtest") or {}
+    source = str(ingest.get("source") or "").strip().lower()
+    if source in {"waiting", "demo", "synthetic"}:
+        return "Waiting for observed MT4 data", set(), False
+    timeframes = {str(item).upper() for item in (evidence.get("observed_timeframes") or [])}
+    if not timeframes:
+        return "Snapshot provenance unavailable", set(), False
+    return "Observed MT4 snapshot", timeframes, evidence.get("observed_zones") is True
 
 
 def _to_float(value: Any, default: float = 0.0) -> float:
@@ -811,6 +844,77 @@ def _base_css() -> str:
       .terminal-header { display: block; }
       .chart-command-form { grid-template-columns: 1fr; }
     }
+    /* Compact, responsive workstation: presentation only. */
+    :root { --bg:#0c1119; --panel:#111923; --panel-alt:#151f2b;
+      --text:#e6edf5; --muted:#9caec1; --line:#293747;
+      --accent:#f4be62; --accent-alt:#77b9eb; }
+    body { background:var(--bg); font-size:14px; }
+    .shell { max-width:1920px; padding:16px 24px 28px; }
+    .nav { align-items:center; gap:12px; margin:0 0 18px; padding:9px 0;
+      border-bottom:1px solid var(--line); }
+    .nav-brand { display:flex; align-items:center; gap:8px; color:var(--text);
+      font-weight:800; letter-spacing:1.2px; text-decoration:none; margin-right:10px; }
+    .nav-brand img { width:30px; height:30px; object-fit:contain; }
+    .nav-primary { display:flex; flex-wrap:wrap; gap:4px; flex:1; }
+    .nav-link { border-radius:5px; background:transparent; border-color:transparent; padding:8px 11px; }
+    .nav-link:hover,.nav-link.active { background:var(--panel-alt); border-color:var(--line); }
+    .nav-tools { position:relative; }
+    .nav-tools summary { cursor:pointer; color:var(--muted); padding:8px; }
+    .nav-tools-menu { position:absolute; z-index:10; right:0; top:100%; min-width:155px;
+      display:grid; background:var(--panel); border:1px solid var(--line); padding:6px; border-radius:6px; }
+    .card,.nested-card { border-radius:8px; box-shadow:none; backdrop-filter:none; padding:16px; min-width:0; }
+    .card { overflow-wrap:anywhere; }
+    h1 { font-size:1.55rem; line-height:1.2; }
+    h2 { font-size:1.02rem; line-height:1.35; }
+    .hero,.grid { gap:12px; }
+    .grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); }
+    .pill,.button,.notice,.empty,.metric,.summary-stat,.zone-item,.terminal-shell,.tradingview-stage,
+    input,select,textarea,button,.check-item,.timeframe-tabs a { border-radius:5px; }
+    input,select,textarea,button { padding:8px 10px; min-width:0; }
+    label { font-weight:500; font-size:.86rem; }
+    form { gap:8px; }
+    button,.button { background:#24374a; border:1px solid #48617a; }
+    button:hover,.button:hover { background:#30465d; }
+    :focus-visible { outline:2px solid var(--accent-alt); outline-offset:2px; }
+    .pill { padding:4px 8px; margin:0 4px 4px 0; background:var(--panel-alt); border-color:var(--line); }
+    th,td { padding:9px 8px; font-variant-numeric:tabular-nums; }
+    .table-scroll { overflow-x:auto; }
+    .chart-context { display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+    .chart-context h1 { margin:0 0 4px; }
+    .chart-context .context-meta { margin-left:auto; display:flex; gap:6px; flex-wrap:wrap; }
+    .context-controls { display:grid; grid-template-columns:1fr 1.35fr; gap:12px; margin-bottom:10px; }
+    .context-controls form { display:flex; align-items:end; gap:8px; flex-wrap:wrap; }
+    .context-controls label { flex:1 1 125px; }
+    .context-controls button { width:auto; }
+    .workstation { display:grid; grid-template-columns:minmax(0,1fr) minmax(300px,340px);
+      gap:12px; align-items:start; margin-bottom:12px; }
+    .chart-command-card { margin:0; }
+    .chart-command-form { gap:8px; }
+    .chart-command-meta { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:10px; }
+    .terminal-shell { padding:6px; min-height:200px; background:#0c1119; }
+    .terminal-shell svg { min-width:700px; }
+    .chart-panel .terminal-header { margin-bottom:8px; }
+    .chart-panel .zone-list { grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:6px; }
+    .chart-panel .zone-item { padding:8px; }
+    .disclosure summary { cursor:pointer; font-weight:600; padding:3px 0; }
+    .disclosure[open] summary { margin-bottom:12px; }
+    .snapshot-status { display:inline-block; color:var(--accent); font-weight:600; }
+    .snapshot-notice { border-left:3px solid var(--accent); background:var(--panel-alt);
+      padding:10px 12px; margin-bottom:10px; line-height:1.45; }
+    .account-metrics { margin-bottom:12px; }
+    @media(max-width:1050px) {
+      .workstation,.context-controls { grid-template-columns:1fr; }
+      .chart-context .context-meta { margin-left:0; }
+    }
+    @media(max-width:620px) {
+      .shell { padding:10px; }
+      .nav { align-items:flex-start; }
+      .nav-primary { flex-basis:100%; order:3; }
+      .nav-tools { margin-left:auto; }
+      .chart-command-form { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      .context-controls form { display:grid; grid-template-columns:1fr; }
+      .context-controls button { width:100%; }
+    }
     """
 
 
@@ -848,7 +952,10 @@ def _html_template(title: str, payload: dict[str, Any]) -> str:
         for item in tracked if isinstance(item, dict) and item.get("symbol")
     ) or "<span class='pill'>No tracked symbols</span>"
 
-    price_action = payload.get("price_action", [])
+    evidence_label, observed_timeframes, observed_zones = _snapshot_evidence(payload)
+    waiting = evidence_label.startswith("Waiting")
+    assessment_available = bool(observed_timeframes and observed_zones)
+    price_action = payload.get("price_action", []) if observed_timeframes else []
     pa_rows = "".join(
         "<tr>"
         f"<td>{escape(str(item.get('timeframe', '-')))}</td>"
@@ -859,7 +966,7 @@ def _html_template(title: str, payload: dict[str, Any]) -> str:
         for item in price_action if isinstance(item, dict)
     ) or "<tr><td colspan='4'>No price action data</td></tr>"
 
-    ideas = payload.get("trade_ideas", [])
+    ideas = payload.get("trade_ideas", []) if observed_timeframes and observed_zones else []
     idea_rows = "".join(
         "<tr>"
         f"<td>{escape(str(item.get('timeframe', '-')))}</td>"
@@ -872,7 +979,7 @@ def _html_template(title: str, payload: dict[str, Any]) -> str:
         for item in ideas if isinstance(item, dict)
     ) or "<tr><td colspan='6'>No trade ideas available</td></tr>"
 
-    zones = payload.get("zones", [])
+    zones = payload.get("zones", []) if observed_zones else []
     zone_rows = "".join(
         "<tr>"
         f"<td>{escape(str(zone.get('timeframe', '-')))}</td>"
@@ -897,20 +1004,20 @@ def _html_template(title: str, payload: dict[str, Any]) -> str:
 </head>
 <body>
   <div class="shell">
-    <nav class="nav">{_route_navigation("/")}</nav>
+    <nav class="nav" aria-label="Workspace">{_route_navigation("/", account_id, current_symbol)}</nav>
     <section class="hero">
       <div class="card">
         <div class="brand">
           <img class="brand-logo" src="/assets/Zones.png" alt="ZONES logo">
           <div>
-            <h1 style="margin:0 0 8px;">ZONES</h1>
-            <div class="muted">Live market structure, zones, execution filters, and AI signal view.</div>
+            <h1 style="margin:0 0 8px;">Market overview</h1>
+            <div class="snapshot-status">{escape(evidence_label)}</div>
           </div>
         </div>
         <div style="margin-top:14px;">
           <span class="pill">Symbol: {escape(current_symbol or "-")}</span>
           <span class="pill">Account: {escape(account_id or "-")}</span>
-          <span class="pill">Created: {escape(str(payload.get("created_at", "-")))}</span>
+          <span class="pill">Snapshot: {escape(str(payload.get("created_at", "-"))) if not waiting else "Unavailable"}</span>
         </div>
         <div style="margin-top:8px;">{tracked_html}</div>
         <div class="dashboard-symbol-picker">
@@ -933,14 +1040,15 @@ def _html_template(title: str, payload: dict[str, Any]) -> str:
         </div>
       </div>
       <div class="card">
-        <h2 style="margin-top:0;">Execution Gate</h2>
-        <div><strong>Allowed:</strong> {_format_scalar(execution.get("allowed", False))}</div>
-        <div><strong>Direction:</strong> {escape(str(execution.get("direction", "-")))}</div>
-        <div><strong>Timeframe:</strong> {escape(str(execution.get("timeframe", "-")))}</div>
-        <div><strong>Score:</strong> {_format_scalar(execution.get("score", 0.0))}</div>
-        <div style="margin-top:10px;" class="muted">{escape(str(execution.get("rationale", "")))}</div>
-        <div style="margin-top:12px;"><strong>AI Signal:</strong> {escape(str(ai_signal.get("signal", "neutral")))}</div>
-        <div class="muted">{escape(str(ai_signal.get("summary", "")))}</div>
+        <h2 style="margin-top:0;">Reported execution assessment</h2>
+        <p class="muted">Advisory snapshot; not order authorization or broker connectivity.</p>
+        <div><strong>Allowed:</strong> {_format_scalar(execution.get("allowed", False)) if assessment_available else "Unavailable"}</div>
+        <div><strong>Direction:</strong> {escape(str(execution.get("direction", "-"))) if assessment_available else "Unavailable"}</div>
+        <div><strong>Timeframe:</strong> {escape(str(execution.get("timeframe", "-"))) if assessment_available else "Unavailable"}</div>
+        <div><strong>Score:</strong> {_format_scalar(execution.get("score", 0.0)) if assessment_available else "Unavailable"}</div>
+        <div style="margin-top:10px;" class="muted">{escape(str(execution.get("rationale", ""))) if assessment_available else "Observed candle and zone evidence is required to display an assessment."}</div>
+        <div style="margin-top:12px;"><strong>AI Signal:</strong> {escape(str(ai_signal.get("signal", "neutral"))) if assessment_available else "Unavailable"}</div>
+        <div class="muted">{escape(str(ai_signal.get("summary", ""))) if assessment_available else ""}</div>
       </div>
     </section>
 
@@ -948,13 +1056,13 @@ def _html_template(title: str, payload: dict[str, Any]) -> str:
       <div class="card">
         <h2 style="margin-top:0;">Account</h2>
         <table><tbody>
-          <tr><th>Balance</th><td>{_format_scalar(account.get("balance", 0.0))}</td></tr>
-          <tr><th>Equity</th><td>{_format_scalar(account.get("equity", 0.0))}</td></tr>
-          <tr><th>Free Margin</th><td>{_format_scalar(account.get("free_margin", 0.0))}</td></tr>
-          <tr><th>Margin</th><td>{_format_scalar(account.get("margin", 0.0))}</td></tr>
-          <tr><th>Daily PnL</th><td>{_format_scalar(account.get("daily_pnl", 0.0))}</td></tr>
-          <tr><th>Open Positions</th><td>{_format_scalar(account.get("open_positions", 0))}</td></tr>
-          <tr><th>Exposure %</th><td>{_format_scalar(account.get("risk_exposure_pct", 0.0))}</td></tr>
+          <tr><th>Balance</th><td>{_format_scalar(account.get("balance", 0.0)) if not waiting else "Unavailable"}</td></tr>
+          <tr><th>Equity</th><td>{_format_scalar(account.get("equity", 0.0)) if not waiting else "Unavailable"}</td></tr>
+          <tr><th>Free Margin</th><td>{_format_scalar(account.get("free_margin", 0.0)) if not waiting else "Unavailable"}</td></tr>
+          <tr><th>Margin</th><td>{_format_scalar(account.get("margin", 0.0)) if not waiting else "Unavailable"}</td></tr>
+          <tr><th>Daily PnL</th><td>{_format_scalar(account.get("daily_pnl", 0.0)) if not waiting else "Unavailable"}</td></tr>
+          <tr><th>Open Positions</th><td>{_format_scalar(account.get("open_positions", 0)) if not waiting else "Unavailable"}</td></tr>
+          <tr><th>Exposure %</th><td>{_format_scalar(account.get("risk_exposure_pct", 0.0)) if not waiting else "Unavailable"}</td></tr>
         </tbody></table>
       </div>
 
@@ -1045,10 +1153,16 @@ def _chart_page_html(
         symbol_options=symbol_options,
         tv_symbol_override=tv_symbol_override,
     )
-    terminal_svg = _candlestick_terminal_svg(payload, selected_timeframe)
+    evidence_label, observed_timeframes, observed_zones = _snapshot_evidence(payload)
+    observed = selected_timeframe in observed_timeframes
+    chart_payload = dict(payload, zones=payload.get("zones", []) if observed_zones else [])
+    terminal_svg = (
+        _candlestick_terminal_svg(chart_payload, selected_timeframe) if observed else
+        "<div class='empty'>No observed candles for this timeframe. Connect MT4 and refresh the snapshot.</div>"
+    )
     selected_zones = [
         zone
-        for zone in payload.get("zones", [])
+        for zone in (payload.get("zones", []) if observed_zones and observed else [])
         if isinstance(zone, dict)
         and str(zone.get("timeframe", selected_timeframe)).upper() == selected_timeframe
         and str(zone.get("status", "")).lower() != "deleted"
@@ -1066,7 +1180,7 @@ def _chart_page_html(
         for zone in selected_zones
     ) or "<div class='zone-item'>No zones available for this timeframe.</div>"
 
-    candles = chart_data.get(selected_timeframe, []) if isinstance(chart_data, dict) else []
+    candles = chart_data.get(selected_timeframe, []) if observed and isinstance(chart_data, dict) else []
     candle_rows = "".join(
         "<tr>"
         f"<td>{escape(str(c.get('timestamp', '-')))}</td>"
@@ -1140,21 +1254,23 @@ def _chart_page_html(
 </head>
 <body>
   <div class="shell">
-    <nav class="nav">{_route_navigation("/chart")}</nav>
+    <nav class="nav" aria-label="Workspace">{_route_navigation("/chart", account_id, current_symbol)}</nav>
     {message_html}
     {error_html}
 
-    <section class="hero chart-hero">
-      <div class="card">
-        <h1 style="margin-top:0;">Chart</h1>
-        <div class="muted">Selected symbol and timeframe drive the candle terminal, ZONES overlay, and trading queue target.</div>
-        <div style="margin-top:8px;">
-          <span class="pill">Symbol: {escape(current_symbol or "-")}</span>
-          <span class="pill">Timeframe: {escape(selected_timeframe)}</span>
-          <span class="pill">Zones: {len(selected_zones)}</span>
-          <span class="pill">TV Symbol: {escape(resolved_tv_symbol)}</span>
-        </div>
-        <div class="chart-toolbar">
+    <section class="chart-context">
+      <div>
+        <h1>{escape(current_symbol or "No symbol")} <span class="muted">/ {escape(selected_timeframe)}</span></h1>
+        <span class="snapshot-status">{escape(evidence_label)}</span>
+      </div>
+      <div class="context-meta">
+        <span class="pill">Account: {escape(account_id or "Unavailable")}</span>
+        <span class="pill">Outstanding: {pending_count}</span>
+        <span class="pill">Snapshot: {escape(str(payload.get("created_at", "-"))) if not evidence_label.startswith("Waiting") else "Unavailable"}</span>
+      </div>
+    </section>
+    <section class="card" style="margin-bottom:12px;">
+      <div class="context-controls">
           <form method="get" action="/chart">
             <input type="hidden" name="account_id" value="{escape(account_id, quote=True)}">
             <input type="hidden" name="timeframe" value="{escape(selected_timeframe, quote=True)}">
@@ -1171,37 +1287,34 @@ def _chart_page_html(
             <button type="submit">Sync Chart Symbols</button>
           </form>
         </div>
-        <div class="timeframe-tabs">{timeframe_tabs}</div>
-      </div>
-      <div class="card">
-        <h2 style="margin-top:0;">Live Trading Context</h2>
-        <div class="muted">Loading a tracked symbol now updates the local ZONES terminal and TradingView together. Entering a TradingView symbol also updates the local symbol target.</div>
-        <div class="chart-summary-grid">
-          <div class="summary-stat">
-            <span class="muted">Local feed symbol</span>
-            <strong>{escape(current_symbol or "-")}</strong>
-          </div>
-          <div class="summary-stat">
-            <span class="muted">TradingView symbol</span>
-            <strong>{escape(resolved_tv_symbol)}</strong>
-          </div>
-          <div class="summary-stat">
-            <span class="muted">Outstanding commands</span>
-            <strong>{pending_count}</strong>
-          </div>
-          <div class="summary-stat">
-            <span class="muted">Visible candles</span>
-            <strong>{len(candles[-30:]) if isinstance(candles, list) else 0}</strong>
-          </div>
+      <div class="timeframe-tabs">{timeframe_tabs}</div>
+    </section>
+    <div class="workstation">
+    <section class="card chart-panel">
+      <div class="terminal-header">
+        <div>
+          <h2 style="margin:0 0 6px;">MT4 market chart</h2>
+          <div class="muted">Latest reported snapshot, not a streaming or broker-verified quote.</div>
+        </div>
+        <div>
+          <span class="pill">Demand</span>
+          <span class="pill">Supply</span>
+          <span class="pill">Support</span>
+          <span class="pill">Resistance</span>
         </div>
       </div>
+      <div class="terminal-shell">{terminal_svg}</div>
+      <details class="disclosure" style="margin-top:10px;" open>
+        <summary>Observed zones ({len(selected_zones)})</summary>
+        <div class="zone-list">{zone_items}</div>
+      </details>
     </section>
 
     <section class="card chart-command-card">
       <div class="terminal-header">
         <div>
-          <h2 style="margin:0 0 6px;">Queue Command</h2>
-          <div class="muted">The trade panel is expanded so chart trading fields stay readable on larger screens and still collapse cleanly on smaller ones.</div>
+          <h2 style="margin:0 0 6px;">Order ticket</h2>
+          <div class="muted">Commands are queued for MT4; acknowledgement is not a broker fill.</div>
         </div>
         <span class="pill">Account {escape(account_id or "-")}</span>
       </div>
@@ -1216,8 +1329,6 @@ def _chart_page_html(
         <input type="hidden" name="symbol" value="{escape(current_symbol, quote=True)}">
         <input type="hidden" name="timeframe" value="{escape(selected_timeframe, quote=True)}">
         <input type="hidden" name="tv_symbol" value="{escape(resolved_tv_symbol, quote=True)}">
-        <label>Account ID<input type="text" value="{escape(account_id)}" disabled></label>
-        <label>Symbol<input type="text" value="{escape(current_symbol)}" disabled></label>
         <label>Command Type
           <select name="command_type">
             <option value="alert">alert</option>
@@ -1233,10 +1344,10 @@ def _chart_page_html(
             <option value="close_all">close_all</option>
           </select>
         </label>
-        <label>Lot<input type="text" name="lot"></label>
+        <label>Lots<input type="text" name="lot"></label>
         <label>Price<input type="text" name="price"></label>
-        <label>SL<input type="text" name="sl"></label>
-        <label>TP<input type="text" name="tp"></label>
+        <label>Stop loss<input type="text" name="sl"></label>
+        <label>Take profit<input type="text" name="tp"></label>
         <label>Ticket<input type="text" name="ticket"></label>
         <label>Filter Symbol<input type="text" name="filter_symbol" value="{escape(current_symbol, quote=True)}"></label>
         <label class="full-span">Comment<input type="text" name="comment"></label>
@@ -1245,58 +1356,37 @@ def _chart_page_html(
       </form>
     </section>
 
-    <section class="card" style="margin-bottom:18px;">
-      <div class="terminal-header">
-        <div>
-          <h2 style="margin:0 0 6px;">TradingView Market Chart</h2>
-          <div class="muted">External TradingView chart for the active chart symbol, with public drawing tools and studies.</div>
-        </div>
-        <span class="pill">{escape(resolved_tv_symbol)}</span>
-      </div>
+    </div>
+    <details class="card disclosure" style="margin-bottom:12px;" open>
+      <summary>External TradingView chart · {escape(resolved_tv_symbol)}</summary>
+      <p class="muted">External market data and studies; this is not the broker execution feed.</p>
       {tradingview_html}
-    </section>
-
-    <section class="card" style="margin-bottom:18px;">
-      <div class="terminal-header">
-        <div>
-          <h2 style="margin:0 0 6px;">ZONES Candle Terminal</h2>
-          <div class="muted">Candles and overlays now follow the active chart symbol selected from tracked symbols or derived from the TradingView symbol.</div>
-        </div>
-        <div>
-          <span class="pill">Demand</span>
-          <span class="pill">Supply</span>
-          <span class="pill">Support</span>
-          <span class="pill">Resistance</span>
-        </div>
-      </div>
-      <div class="terminal-shell">{terminal_svg}</div>
-      <div class="zone-list">{zone_items}</div>
-    </section>
+    </details>
 
     <section class="grid">
       <div class="card">
         <h2 style="margin-top:0;">Recent Candles</h2>
-        <table>
+        <div class="table-scroll"><table>
           <thead><tr><th>Timestamp</th><th>Open</th><th>High</th><th>Low</th><th>Close</th></tr></thead>
           <tbody>{candle_rows}</tbody>
-        </table>
+        </table></div>
       </div>
 
       <div class="card">
         <h2 style="margin-top:0;">Outstanding Commands</h2>
         <div class="muted">Review required: previous session, never replayed. Dispatched: awaiting MT4 acknowledgement; reconcile in the terminal before resubmitting.</div>
-        <table>
+        <div class="table-scroll"><table>
           <thead><tr><th>Type / ID</th><th>Symbol</th><th>Status</th><th>Created</th><th>Action</th></tr></thead>
           <tbody>{pending_rows}</tbody>
-        </table>
+        </table></div>
       </div>
 
       <div class="card" style="grid-column: 1 / -1;">
         <h2 style="margin-top:0;">Command History</h2>
-        <table>
+        <div class="table-scroll"><table>
           <thead><tr><th>Type</th><th>Symbol</th><th>Status</th><th>Message</th><th>Recorded</th></tr></thead>
           <tbody>{history_rows}</tbody>
-        </table>
+        </table></div>
       </div>
     </section>
   </div>
@@ -1304,7 +1394,7 @@ def _chart_page_html(
 </html>"""
 
 
-def _system_page_html(status: dict[str, Any], message: str = "", error: str = "") -> str:
+def _system_page_html(status: dict[str, Any], message: str = "", error: str = "", *, account_id: str = "", symbol: str = "") -> str:
     database = status.get("database", {})
     runtime = status.get("runtime", {})
     signal_model = status.get("signal_model", {})
@@ -1341,7 +1431,7 @@ def _system_page_html(status: dict[str, Any], message: str = "", error: str = ""
 </head>
 <body>
   <div class="shell">
-    <nav class="nav">{_route_navigation("/system")}</nav>
+    <nav class="nav" aria-label="Workspace">{_route_navigation("/system", account_id, symbol)}</nav>
     {message_html}
     {error_html}
 
@@ -1524,10 +1614,10 @@ def _portfolio_page_html(portfolio: dict[str, Any]) -> str:
 </head>
 <body>
   <div class="shell">
-    <nav class="nav">{_route_navigation("/portfolio")}</nav>
+    <nav class="nav" aria-label="Workspace">{_route_navigation("/portfolio", str(portfolio.get("account_id", "")), str(portfolio.get("symbol", "")))}</nav>
     <section class="hero">
       <div class="card">
-        <h1 style="margin-top:0;">Hedge Fund Portfolio Analysis</h1>
+        <h1 style="margin-top:0;">Portfolio risk overview</h1>
         <div class="muted">Risk, exposure, concentration, leverage proxy, and PnL attribution from the latest account snapshot.</div>
         <div style="margin-top:12px;">
           <span class="pill">Account: {escape(str(portfolio.get("account_id", "-")))}</span>
@@ -1679,7 +1769,7 @@ def _backtest_page_html(payload: dict[str, Any], result: dict[str, Any]) -> str:
 </head>
 <body>
   <div class="shell">
-    <nav class="nav">{_route_navigation("/backtest")}</nav>
+    <nav class="nav" aria-label="Workspace">{_route_navigation("/backtest", account_id, current_symbol)}</nav>
     <section class="hero">
       <div class="card">
         <h1 style="margin-top:0;">Backtesting</h1>
@@ -1821,7 +1911,7 @@ def _structured_route_html(
 </head>
 <body>
   <div class="shell">
-    <nav class="nav">{_route_navigation(current_path)}</nav>
+    <nav class="nav" aria-label="Workspace">{_route_navigation(current_path)}</nav>
     <section class="hero">
       <div class="card">
         <div class="brand">
@@ -2226,6 +2316,8 @@ class DashboardServer:
                     self._send_html(
                         _system_page_html(
                             status,
+                            account_id=str(payload.get("account", {}).get("account_id", "")),
+                            symbol=str(payload.get("symbol", "")),
                             message=query.get("message", [""])[0],
                             error=query.get("error", [""])[0],
                         )
