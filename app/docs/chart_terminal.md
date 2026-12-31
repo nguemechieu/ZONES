@@ -6,7 +6,7 @@ The browser chart terminal is available at:
 http://127.0.0.1:8787/chart
 ```
 
-It renders a local candlestick chart from the same payload used by the dashboard and overlays the selected symbol's ZONES directly on the candles.
+It renders observed local candlestick data and observed zones for the selected account, symbol and timeframe. See the [trading workstation guide](TRADING_WORKSTATION.md) for layout and provenance behavior.
 
 ## What The User Can Do
 
@@ -20,7 +20,7 @@ It renders a local candlestick chart from the same payload used by the dashboard
 
 ## Data Flow
 
-1. MT4 sends candle, account, symbol, and zone data through the named-pipe bridge.
+1. MT4 sends candle, account, symbol, and zone data through the primary WebSocket bridge (or legacy named-pipe transport).
 2. `LiveFeedService` normalizes the payload and stores the latest report by account and symbol.
 3. `/chart?symbol=SYMBOL&timeframe=TF` asks the dashboard for that symbol's latest payload.
 4. The browser renders the candle terminal SVG from `chart_data[TF]`.
@@ -32,7 +32,7 @@ HTTP ingest clients can also post JSON snapshots to:
 POST http://127.0.0.1:8787/api/ingest
 ```
 
-If no live MT4 report has arrived yet, the terminal uses the waiting payload so the page still renders and the user can verify the UI.
+If no observed MT4 report has arrived, the chart displays an explicit unavailable state instead of generated prices or zones. The raw API remains unchanged for existing integrations.
 
 ## Useful URLs
 
