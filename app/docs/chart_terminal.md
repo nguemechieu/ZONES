@@ -18,6 +18,14 @@ It renders observed local candlestick data and observed zones for the selected a
 - Use the optional TradingView symbol override field for provider-specific symbols like `FX:EURUSD` or `OANDA:XAUUSD`.
 - Queue MT4 commands from the same chart page after checking the selected symbol and zones.
 
+## External TradingView chart
+
+Use the TradingView chart shortcut to jump to the full-width external chart. The embed uses an explicit responsive container height and keeps the default indicator and side panels closed so the price chart has more space. Drawing tools and optional studies remain available in the provider widget.
+
+For GBPUSD the provider symbol is `FX:GBPUSD` and the selected timeframe is passed to TradingView. The broker account and local order target remain separate from the external quote. An "embedded" status only means the widget iframe was inserted, not that the provider has supplied valid or current prices.
+
+If the widget fails to load or is blocked by the network/browser, ZONES shows a status message and a direct **Open on TradingView** link for the selected provider symbol. The link is available even during loading. Check your internet connection and browser restrictions; never treat an unavailable external chart as evidence of broker availability.
+
 ## Data Flow
 
 1. MT4 sends candle, account, symbol, and zone data through the primary WebSocket bridge (or legacy named-pipe transport).
