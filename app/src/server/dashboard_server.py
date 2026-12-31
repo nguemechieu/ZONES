@@ -388,16 +388,6 @@ def _tradingview_widget_html(
         tv_symbol_override: str = "",
 ) -> tuple[str, str]:
     tv_symbol = _tradingview_symbol(symbol, tv_symbol_override)
-    watchlist: list[str] = []
-    seen: set[str] = set()
-    for item in [symbol, *symbol_options]:
-        mapped = _tradingview_symbol(str(item or ""))
-        if mapped and mapped not in seen:
-            seen.add(mapped)
-            watchlist.append(mapped)
-    if tv_symbol not in seen:
-        watchlist.insert(0, tv_symbol)
-
     widget_config = {
         "autosize": True,
         "symbol": tv_symbol,
@@ -411,29 +401,68 @@ def _tradingview_widget_html(
         "hide_side_toolbar": False,
         "allow_symbol_change": True,
         "save_image": True,
-        "details": True,
-        "hotlist": True,
-        "calendar": True,
-        "studies": [
-            "ROC@tv-basicstudies",
-            "StochasticRSI@tv-basicstudies",
-            "MASimple@tv-basicstudies",
-        ],
-        "watchlist": watchlist[:12],
+        "details": False,
+        "hotlist": False,
+        "calendar": False,
+        # Keep the price chart spacious; users can add indicators via the widget.
+        "studies": [],
         "show_popup_button": True,
         "popup_width": "1200",
         "popup_height": "760",
         "support_host": "https://www.tradingview.com",
     }
-    html = f"""<div class="tradingview-widget-container tradingview-stage">
-  <div class="tradingview-widget-container__widget"></div>
-  <div class="tradingview-widget-copyright">
-    <a href="https://www.tradingview.com/" rel="noopener nofollow" target="_blank">Advanced chart by TradingView</a>
+    # JSON inside a script element must not permit an HTML closing tag from
+    # user-supplied symbol text. Preserve the original symbol in the JSON value.
+    config_json = json.dumps(widget_config, indent=2).replace("<", "\\u003c")
+    provider_url = "https://www.tradingview.com/chart/?" + urlencode({"symbol": tv_symbol})
+    html = f"""<div class="external-chart-widget">
+  <div class="external-chart-footer">
+    <span id="external-chart-status" class="muted" role="status" aria-live="polite">Loading external chart…</span>
+    <a class="external-chart-link" href="{escape(provider_url, quote=True)}" target="_blank" rel="noopener noreferrer">Open {escape(tv_symbol)} on TradingView &#8599;</a>
   </div>
-  <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
-{json.dumps(widget_config, indent=2)}
-  </script>
+  <div class="tradingview-widget-container tradingview-stage" id="external-chart-stage">
+    <div class="tradingview-widget-container__widget"></div>
+    <div class="tradingview-widget-copyright">
+      <a href="https://www.tradingview.com/" rel="noopener nofollow" target="_blank">Advanced chart by TradingView</a>
+    </div>
+    <script id="external-chart-embed" type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+{config_json}
+    </script>
+  </div>
 </div>"""
+    # An iframe can be detected, but cross-origin chart data cannot be inspected.
+    # Retain the provider link even after the embed is inserted.
+    html += """
+<script>
+(function () {
+  const stage = document.getElementById("external-chart-stage");
+  const status = document.getElementById("external-chart-status");
+  const embed = document.getElementById("external-chart-embed");
+  if (!stage || !status) return;
+  let timer;
+  const unavailable = function () {
+    if (stage.querySelector("iframe")) return;
+    status.textContent = "External chart did not load. Check your connection or open TradingView.";
+    stage.classList.add("chart-load-failed");
+  };
+  const check = function () {
+    if (stage.querySelector("iframe")) {
+      status.textContent = "External chart embedded. Not a broker execution quote.";
+      stage.classList.remove("chart-load-failed");
+      observer.disconnect();
+      clearTimeout(timer);
+    }
+  };
+  const observer = new MutationObserver(check);
+  observer.observe(stage, {childList: true, subtree: true});
+  timer = setTimeout(function () {
+    if (!stage.querySelector("iframe")) unavailable();
+    else check();
+  }, 12000);
+  if (embed) embed.addEventListener("error", unavailable, {once: true});
+  check();
+})();
+</script>"""
     return html, tv_symbol
 
 
@@ -721,22 +750,49 @@ def _base_css() -> str:
       min-width: 1080px;
       height: auto;
     }
+    .external-chart-panel, .external-chart-widget { width: 100%; min-width: 0; }
     .tradingview-stage {
       width: 100%;
-      min-height: 720px;
+      /* Autosize requires a definite parent height, not just a minimum. */
+      height: clamp(540px, 76vh, 920px);
+      min-width: 0;
       border: 1px solid var(--line);
-      border-radius: 18px;
+      border-radius: 6px;
       overflow: hidden;
-      background: rgba(6, 14, 27, 0.82);
+      background: var(--bg);
     }
-    .tradingview-widget-container__widget {
+    .tradingview-stage .tradingview-widget-container__widget {
       width: 100%;
-      height: 680px;
+      height: calc(100% - 32px);
+      min-width: 0;
+      min-height: 0;
+    }
+    .tradingview-stage iframe {
+      display: block;
+      width: 100% !important;
+      height: 100% !important;
+      border: 0;
     }
     .tradingview-widget-copyright {
-      padding: 8px 12px 10px;
+      height: 32px;
+      padding: 5px 10px;
       color: var(--muted);
       font-size: 0.78rem;
+    }
+    .tradingview-stage.chart-load-failed { height: 70px; }
+    .external-chart-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .external-chart-link { color: var(--accent-alt); font-weight: 600; }
+    .external-chart-link:hover { text-decoration: underline; }
+    @media(max-width: 620px) {
+      .tradingview-stage { height: clamp(420px, 70vh, 640px); }
+      .external-chart-footer { align-items: flex-start; flex-direction: column; }
     }
     .tradingview-widget-copyright a {
       color: var(--accent);
@@ -1287,7 +1343,7 @@ def _chart_page_html(
             <button type="submit">Sync Chart Symbols</button>
           </form>
         </div>
-      <div class="timeframe-tabs">{timeframe_tabs}</div>
+      <div class="timeframe-tabs">{timeframe_tabs}<a href="#external-market-chart">TradingView chart &#8595;</a></div>
     </section>
     <div class="workstation">
     <section class="card chart-panel">
@@ -1357,11 +1413,16 @@ def _chart_page_html(
     </section>
 
     </div>
-    <details class="card disclosure" style="margin-bottom:12px;" open>
-      <summary>External TradingView chart · {escape(resolved_tv_symbol)}</summary>
-      <p class="muted">External market data and studies; this is not the broker execution feed.</p>
+    <section class="card external-chart-panel" id="external-market-chart" style="margin-bottom:12px;">
+      <div class="terminal-header">
+        <div>
+          <h2 style="margin:0 0 4px;">TradingView · {escape(resolved_tv_symbol)}</h2>
+          <div class="muted">External market data · not the MT4 execution feed</div>
+        </div>
+        <span class="pill">{escape(selected_timeframe)}</span>
+      </div>
       {tradingview_html}
-    </details>
+    </section>
 
     <section class="grid">
       <div class="card">
