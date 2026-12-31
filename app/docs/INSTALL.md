@@ -21,7 +21,7 @@ That separation lets upgrades avoid overwriting user data or runtime configurati
 
 ## Install From The Installer
 
-1. Run `ZONES-Setup-x.y.z.exe` as an administrator.
+1. Verify the artifact's provenance and checksum if published, then run `ZONES-Setup-x.y.z.exe` as an administrator. Do not use unverified installers with broker credentials.
 2. Accept the install location or keep the default `C:\Program Files\ZONES`.
 3. Choose whether to create a desktop shortcut.
 4. Finish the wizard.
@@ -32,7 +32,7 @@ That separation lets upgrades avoid overwriting user data or runtime configurati
 When ZONES starts:
 
 - the desktop utility opens
-- the Python service stack starts in the background
+- select **Start Zones** to start the Python service stack in the background
 - the dashboard becomes available at `http://127.0.0.1:8787`
 
 MT4 files are installed into:
@@ -77,3 +77,7 @@ You can override default paths with environment variables:
 - `ZONES_SIGNAL_MODEL`
 - `ZONES_AUDIT_LOG`
 
+
+## Before trading
+
+Use a demo account and complete the [deployment checklist](DEPLOYMENT.md) and [operations drills](OPERATIONS.md). The launcher does not establish broker permissions or live readiness.

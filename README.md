@@ -4,7 +4,31 @@
   <img src="./app/src/assets/Zones.png" alt="ZONES logo" width="160">
 </p>
 
-ZONES is a MetaTrader 4 trading application with a Python dashboard and an MT4 Expert Advisor. It combines the existing customer-defined supply/demand and market-structure logic with monitoring, backtesting, portfolio analysis and a local execution bridge.
+**Market structure · Trading research · Controlled MT4 execution**
+
+ZONES is a local trading workstation for independent traders, researchers and teams evaluating systematic trading workflows. It combines an MT4 Expert Advisor with a Python dashboard for supply/demand zones, market structure, strategy research, portfolio visibility and a durable command bridge.
+
+| Capability | Current scope |
+|---|---|
+| Market analysis | MT4-derived zones, multi-timeframe charts and advisory scoring |
+| Research | Cost-aware snapshot simulation and receipt-ordered historical replay |
+| Execution | Local MT4 command queue, scoped dispatch, acknowledgements and recovery |
+| Risk and operations | Python command kill switch, audit events and diagnostics |
+| Institutional evaluation | Single-workstation demo evaluation; production controls and independent verification remain outstanding |
+
+**Deployment status:** local/demo evaluation, not a certified institutional execution management system. Remote multi-user access, account-wide risk governance, high availability and broker reconciliation require additional engineering. No performance, profitability or regulatory compliance claims are made.
+
+## Documentation
+
+| Audience | Start here |
+|---|---|
+| Traders | [Installation](app/docs/INSTALL.md), [chart terminal](app/docs/chart_terminal.md), [research methodology](app/docs/backtesting.md) |
+| Quantitative researchers | [Historical replay and limitations](app/docs/backtesting.md) |
+| Engineers | [Architecture](app/docs/mt4-python-architecture.md), [developer guide](app/docs/DEVELOPMENT.md) |
+| System operators | [Deployment and security](app/docs/DEPLOYMENT.md), [operations runbook](app/docs/OPERATIONS.md) |
+| Institutional reviewers | [Readiness assessment and acceptance gates](app/docs/INSTITUTIONAL_READINESS.md) |
+| Contributors | [Contribution guide](CONTRIBUTING.md), [security reporting](SECURITY.md) |
+| Release managers | [Release checklist](app/docs/GITHUB_RELEASE_CHECKLIST.md) |
 
 ## Architecture
 
@@ -118,4 +142,6 @@ CI executes the Python tests on Windows and Linux, checks critical syntax and bu
 
 See [release instructions](app/docs/RELEASE.md) and [release checklist](app/docs/GITHUB_RELEASE_CHECKLIST.md). The legacy Docker workflow needs separate end-to-end validation before being used for deployment.
 
-See [LICENSE](LICENSE) and [LICENSE.md](LICENSE.md).
+## Licensing
+
+The repository currently contains an Apache-2.0 license file, an MIT license file and proprietary Python package metadata. Their intended scope has not been reconciled. See [licensing review](app/docs/LICENSING.md) before redistribution or institutional procurement. No license terms are changed by this documentation.

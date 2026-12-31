@@ -144,7 +144,7 @@ class ServerController(QObject):
 
         metrics_port = int(os.getenv("ZONES_METRICS_PORT", "9108"))
         start_metrics_server(metrics_port)
-        logger.info("Prometheus metrics available on :%s", metrics_port)
+        logger.info("Prometheus metrics available on 127.0.0.1:%s", metrics_port)
 
         self.loop = asyncio.new_event_loop()
 

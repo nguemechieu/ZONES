@@ -19,4 +19,5 @@ REQUEST_LATENCY = Histogram("zones_request_latency_seconds",
 
 
 def start_metrics_server(port: int = 9108) -> None:
-    start_http_server(port)
+    # Metrics contain operational information; keep the unauthenticated endpoint local.
+    start_http_server(port, addr="127.0.0.1")

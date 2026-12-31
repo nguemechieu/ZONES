@@ -1,3 +1,4 @@
+# Legacy experimental demo only; do not use with live accounts or sensitive data.
 services:
   zones:
     image: bigbossmanager/zones:latest
@@ -6,16 +7,16 @@ services:
 
     ports:
       # noVNC desktop/browser
-      - "6080:6080"
+      - "127.0.0.1:6080:6080"
 
       # ZONES dashboard
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
 
       # ZONES WebSocket bridge
-      - "8090:8090"
+      - "127.0.0.1:8090:8090"
 
       # Prometheus metrics
-      - "9108:9108"
+      - "127.0.0.1:9108:9108"
 
     environment:
       ZONES_DB_HOST: db
@@ -43,7 +44,7 @@ services:
     restart: unless-stopped
 
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
 
     environment:
       MYSQL_ROOT_PASSWORD: password
